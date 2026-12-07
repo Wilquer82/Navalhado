@@ -11,7 +11,8 @@ const {
   dataBanco,
   minutos,
   horario,
-  sanitizarObjectId
+  sanitizarObjectId,
+  validarAssinaturaPush
 } = require('../services/validacoes');
 const {
   servicoDoProfissional,
@@ -19,26 +20,11 @@ const {
   linksNotificacao,
   serializarAgendamento
 } = require('../services/agenda');
+const { notificarSalaoNovoAgendamento } = require('../services/lembretes');
 
 const router = express.Router();
 
 const respostaErro = (res, status, mensagem) => res.status(status).json({ erro: mensagem });
-
-function assinaturaPushValida(assinatura) {
-  if (!assinatura) return true;
-  if (!assinatura.endpoint || !assinatura.keys?.p256dh || !assinatura.keys?.auth) return false;
-  try {
-    const url = new URL(assinatura.endpoint);
-    const hostPermitido = url.hostname === 'fcm.googleapis.com'
-      || url.hostname === 'web.push.apple.com'
-      || url.hostname === 'push.services.mozilla.com'
-      || url.hostname.endsWith('.push.services.mozilla.com')
-      || url.hostname.endsWith('.notify.windows.com');
-    return url.protocol === 'https:' && !url.port && !url.username && !url.password && hostPermitido;
-  } catch {
-    return false;
-  }
-}
 
 router.post('/', autenticarOpcional, asyncHandler(async (req, res) => {
   const body = req.body || {};
@@ -60,7 +46,7 @@ router.post('/', autenticarOpcional, asyncHandler(async (req, res) => {
   if (!profissionalId || !servicoId || !data || !horarioInicio || !nomeCliente || !telefoneCliente) {
     return respostaErro(res, 400, 'Preencha todos os campos obrigatórios.');
   }
-  if (!assinaturaPushValida(pushSubscription)) {
+  if (pushSubscription && !validarAssinaturaPush(pushSubscription)) {
     return respostaErro(res, 400, 'Assinatura de notificações inválida.');
   }
   if (!validarNome(nomeCliente)) return respostaErro(res, 400, 'Nome deve ter pelo menos 3 caracteres.');
@@ -118,6 +104,11 @@ router.post('/', autenticarOpcional, asyncHandler(async (req, res) => {
   }
   const { whatsappCliente, whatsappProfissional, linkConfirmacao } =
     await linksNotificacao(agendamento, profissional, vinculo.servico);
+  const notificacaoSalao = req.auth ? 'nao_aplicavel' : await notificarSalaoNovoAgendamento(
+    agendamento,
+    profissional,
+    vinculo.servico
+  );
   const dadosAgendamento = serializarAgendamento(agendamento, profissional, vinculo.servico);
   delete dadosAgendamento.telefoneNormalizado;
   res.status(201).json({
@@ -125,7 +116,8 @@ router.post('/', autenticarOpcional, asyncHandler(async (req, res) => {
     ...(usarSinalPix ? { chavePix: profissional.chavePix } : {}),
     whatsappCliente,
     whatsappProfissional,
-    linkConfirmacao
+    linkConfirmacao,
+    notificacaoSalao
   });
 }));
 

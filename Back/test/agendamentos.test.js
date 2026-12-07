@@ -117,9 +117,14 @@ test('public appointment creation does not expose WhatsApp confirmation or remin
   };
   Profissional.findOne = async () => profissional;
   Servico.findOne = async () => agendamento.servicoId;
-  ConfiguracaoGeral.findOne = async () => ({
-    horarioFuncionamento: new Map([['quinta', { inicio: '08:00', fim: '18:00' }]]),
-    duracaoIntervaloEntre: 15
+  ConfiguracaoGeral.findOne = () => ({
+    select: async () => ({ assinaturaPushSalao: null }),
+    then(resolve, reject) {
+      return Promise.resolve({
+        horarioFuncionamento: new Map([['quinta', { inicio: '08:00', fim: '18:00' }]]),
+        duracaoIntervaloEntre: 15
+      }).then(resolve, reject);
+    }
   });
   Bloqueio.find = async () => [];
   Appointment.find = async () => [];
@@ -157,6 +162,7 @@ test('public appointment creation does not expose WhatsApp confirmation or remin
   assert.equal(Object.hasOwn(resultado, 'whatsappLembrete'), false);
   assert.ok(resultado.whatsappCliente);
   assert.ok(resultado.whatsappProfissional);
+  assert.equal(resultado.notificacaoSalao, 'nao_configurada');
   assert.ok(resultado.linkConfirmacao);
   assert.equal(resultado.observacoes, 'Cliente prefere corte curto.');
   assert.equal(savedAppointments[0].observacoes, 'Cliente prefere corte curto.');

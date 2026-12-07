@@ -1,5 +1,6 @@
 const webpush = require('web-push');
 const Appointment = require('../models/Appointment');
+const ConfiguracaoGeral = require('../models/ConfiguracaoGeral');
 const { dataFormatada } = require('./validacoes');
 
 const intervaloVerificacaoMs = 60 * 1000;
@@ -21,6 +22,39 @@ async function enviarLembrete(agendamento) {
     body: `Olá, ${agendamento.nomeCliente}! Seu horário é dia ${dataFormatada(agendamento.inicioEm)}, às ${agendamento.horarioInicio}.`,
     url: '/'
   }), { TTL: 3600 });
+}
+
+async function notificarSalaoNovoAgendamento(agendamento, profissional, servico) {
+  let endpoint;
+  try {
+    const config = await ConfiguracaoGeral.findOne().select('assinaturaPushSalao');
+    const vapid = configuracaoVapid();
+    if (!config?.assinaturaPushSalao) return 'nao_configurada';
+    if (!vapid) return 'indisponivel';
+
+    endpoint = config.assinaturaPushSalao.endpoint;
+    webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+    await webpush.sendNotification(config.assinaturaPushSalao, JSON.stringify({
+      title: 'Novo agendamento',
+      body: `${agendamento.nomeCliente} · ${servico.nome} com ${profissional.nome}, ${dataFormatada(agendamento.data)} às ${agendamento.horarioInicio}.`,
+      url: '/painel'
+    }), { TTL: 3600 });
+    return 'enviada';
+  } catch (error) {
+    if (error.statusCode === 404 || error.statusCode === 410) {
+      try {
+        await ConfiguracaoGeral.updateOne(
+          { 'assinaturaPushSalao.endpoint': endpoint },
+          { $unset: { assinaturaPushSalao: '' } }
+        );
+      } catch (cleanupError) {
+        console.error(`Falha ao remover assinatura push expirada do salão: ${cleanupError.message}`);
+      }
+      return 'assinatura_expirada';
+    }
+    console.error(`Falha ao notificar o salão sobre novo agendamento ${agendamento._id}: ${error.message}`);
+    return 'falhou';
+  }
 }
 
 async function processarLembretes() {
@@ -99,4 +133,10 @@ function iniciarAgendadorLembretes() {
   return timer;
 }
 
-module.exports = { iniciarAgendadorLembretes, processarLembretes, enviarLembrete, configuracaoVapid };
+module.exports = {
+  iniciarAgendadorLembretes,
+  processarLembretes,
+  enviarLembrete,
+  notificarSalaoNovoAgendamento,
+  configuracaoVapid
+};

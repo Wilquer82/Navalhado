@@ -70,8 +70,13 @@ Os arquivos compilados ficarão na pasta `dist/`.
 ### Para Profissionais
 - 📅 Visualizar a agenda por data
 - ✅ Confirmar, concluir ou cancelar agendamentos
+- 📊 Consultar relatórios por período, profissional e serviço
+- 🔔 Receber alertas de novos agendamentos públicos e gerenciar confirmações pendentes
 - 🗓️ Cadastrar dia de folga
 - 📄 Exportar a agenda mensal em CSV
+- 🧾 Imprimir o comprovante de um agendamento e salvá-lo como PDF
+
+Os alertas do salão usam notificações push do navegador. Um administrador precisa ativá-los na área de agendamentos, permitir notificações no dispositivo e manter as chaves VAPID configuradas no backend. O cliente pode salvar o comprovante em PDF na tela de sucesso do agendamento; o histórico do cliente continua restrito ao painel autenticado.
 
 ## 🔑 Acesso profissional
 

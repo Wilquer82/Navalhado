@@ -9,7 +9,8 @@ const configuracaoGeralSchema = new mongoose.Schema({
     },
     default: {}
   },
-  duracaoIntervaloEntre: { type: Number, default: 15, min: 0 }
+  duracaoIntervaloEntre: { type: Number, default: 15, min: 0 },
+  assinaturaPushSalao: { type: mongoose.Schema.Types.Mixed, default: undefined }
 });
 
 module.exports = mongoose.model('ConfiguracaoGeral', configuracaoGeralSchema);

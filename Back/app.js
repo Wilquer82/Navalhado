@@ -29,6 +29,9 @@ const produtosRoutes = require('./routes/produtos');
 const vendasRoutes = require('./routes/vendas');
 const fidelidadeRoutes = require('./routes/fidelidade');
 const listaEsperaRoutes = require('./routes/lista-espera');
+const relatoriosRoutes = require('./routes/relatorios');
+const confirmacoesRoutes = require('./routes/confirmacoes');
+const notificacoesRoutes = require('./routes/notificacoes');
 const { configuracaoVapid } = require('./services/lembretes');
 
 const app = express();
@@ -90,6 +93,9 @@ app.use('/api/produtos', produtosRoutes);
 app.use('/api/vendas', vendasRoutes);
 app.use('/api/fidelidade', fidelidadeRoutes);
 app.use('/api/lista-espera', listaEsperaRoutes);
+app.use('/api/relatorios', relatoriosRoutes);
+app.use('/api/confirmacoes', confirmacoesRoutes);
+app.use('/api/notificacoes', notificacoesRoutes);
 
 // Chave pública VAPID
 app.get('/api/push/vapid-public-key', (req, res) => {

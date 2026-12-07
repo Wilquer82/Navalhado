@@ -381,6 +381,7 @@ export default function Agendar() {
         observacoes: resposta.observacoes ?? observacoes,
         pagamento: resposta.pagamento,
         chavePix: resposta.chavePix,
+        notificacaoSalao: resposta.notificacaoSalao,
         lembreteAtivado: Boolean(pushSubscription),
         motivoLembrete
       });
@@ -454,6 +455,10 @@ export default function Agendar() {
           })} às {dados.horario}
         </p>
         <p>Aguarde confirmação do profissional.</p>
+        {dados.notificacaoSalao === 'enviada' && <p>O salão recebeu um alerta sobre sua solicitação.</p>}
+        {dados.notificacaoSalao && dados.notificacaoSalao !== 'enviada' && (
+          <p role="status">Não foi possível enviar um alerta automático ao salão. Se precisar, avise pelo WhatsApp.</p>
+        )}
         <div className="summary">
           <h4>Resumo do agendamento</h4>
           <div className="row"><span>Profissional</span><span>{dados.profissional?.nome}</span></div>
@@ -508,6 +513,10 @@ export default function Agendar() {
             <p>O arquivo para iPhone inclui lembrete 15 minutos antes; o Google Agenda usa os alertas padrão da sua conta. O evento ficará como solicitação até a confirmação do profissional.</p>
           </div>
         )}
+        <button type="button" className="btn btn-outline" onClick={() => window.print()}>
+          Salvar comprovante em PDF
+        </button>
+        <p className="print-hide">Na janela de impressão, escolha “Salvar como PDF”.</p>
         <p>{textoLembreteSucesso()}</p>
         {whatsappProfissional ? (
           <a className="btn" href={whatsappProfissional} target="_blank" rel="noreferrer">

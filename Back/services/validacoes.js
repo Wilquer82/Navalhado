@@ -82,6 +82,21 @@ const objectIdValido = (valor) => {
 /** Retorna o id como string segura ou null. */
 const sanitizarObjectId = (valor) => (objectIdValido(valor) ? String(valor).trim() : null);
 
+const validarAssinaturaPush = (assinatura) => {
+  if (!assinatura?.endpoint || !assinatura.keys?.p256dh || !assinatura.keys?.auth) return false;
+  try {
+    const url = new URL(assinatura.endpoint);
+    const hostPermitido = url.hostname === 'fcm.googleapis.com'
+      || url.hostname === 'web.push.apple.com'
+      || url.hostname === 'push.services.mozilla.com'
+      || url.hostname.endsWith('.push.services.mozilla.com')
+      || url.hostname.endsWith('.notify.windows.com');
+    return url.protocol === 'https:' && !url.port && !url.username && !url.password && hostPermitido;
+  } catch {
+    return false;
+  }
+};
+
 /** Garante que o valor é primitivo escalar (nunca objeto de operadores Mongo). */
 const escalarSeguro = (valor) => {
   if (valor === null || valor === undefined) return null;
@@ -111,5 +126,6 @@ module.exports = {
   formatarDataAPI,
   objectIdValido,
   sanitizarObjectId,
+  validarAssinaturaPush,
   escalarSeguro
 };

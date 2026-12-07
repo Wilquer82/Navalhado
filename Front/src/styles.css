@@ -1212,3 +1212,21 @@ h1, h2, h3, h4 {
   .about-contact-card,
   .about-cta a { transition-duration: 0.01ms; }
 }
+@media print {
+  @page { margin: 16mm; }
+  body, .app { max-width: none; min-height: 0; background: #fff; }
+  .success { padding: 0; color: #111; }
+  .success .header,
+  .success .icon,
+  .success .calendar-actions,
+  .success > button,
+  .success > a.btn,
+  .success .summary button,
+  .success .summary input,
+  .success .print-hide { display: none !important; }
+  .success .summary {
+    break-inside: avoid;
+    box-shadow: none;
+    border: 1px solid #bbb;
+  }
+}

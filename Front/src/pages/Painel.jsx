@@ -6,6 +6,12 @@ import CampoData from '../components/CampoData';
 const API = import.meta.env.VITE_API || 'https://navalhadoback-v81k.onrender.com/api';
 const dataLocalISO = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const mesLocalISO = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+const primeiroDiaMes = d => `${mesLocalISO(d)}-01`;
+const chaveVapidParaBytes = chave => {
+  const base64 = chave.replace(/-/g, '+').replace(/_/g, '/');
+  const preenchida = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+  return Uint8Array.from(window.atob(preenchida), caractere => caractere.charCodeAt(0));
+};
 const statusAgendamentoLabel = {
   agendado: 'Agendado',
   pendente: 'Pendente',
@@ -121,9 +127,18 @@ export default function Painel() {
     servicoId: ''
   });
   const [token] = useState(localStorage.getItem('token'));
-  const [mesBalanco, setMesBalanco] = useState(() => mesLocalISO(new Date()));
+  const [inicioBalanco, setInicioBalanco] = useState(() => primeiroDiaMes(new Date()));
+  const [fimBalanco, setFimBalanco] = useState(() => dataLocalISO(new Date()));
+  const [profissionalBalanco, setProfissionalBalanco] = useState('');
+  const [servicoBalanco, setServicoBalanco] = useState('');
   const [balanco, setBalanco] = useState(null);
   const [carregandoBalanco, setCarregandoBalanco] = useState(false);
+  const [confirmacoes, setConfirmacoes] = useState([]);
+  const [carregandoConfirmacoes, setCarregandoConfirmacoes] = useState(false);
+  const [confirmacaoEmAtualizacao, setConfirmacaoEmAtualizacao] = useState('');
+  const [erroConfirmacoes, setErroConfirmacoes] = useState('');
+  const [notificacaoSalaoAtiva, setNotificacaoSalaoAtiva] = useState(false);
+  const [notificacaoSalaoEmAtualizacao, setNotificacaoSalaoEmAtualizacao] = useState(false);
   const [msg, setMsg] = useState('');
   const [formProf, setFormProf] = useState(formProfissionalVazio);
   const [formServ, setFormServ] = useState({ nome: '', duracao: '', preco: '' });
@@ -298,13 +313,48 @@ export default function Painel() {
       (async () => {
         setCarregandoBalanco(true);
         try {
-          const dados = await apiFetch(`${API}/profissional/balanco?mes=${encodeURIComponent(mesBalanco)}`);
+          const params = new URLSearchParams({ inicio: inicioBalanco, fim: fimBalanco });
+          if (isAdmin && profissionalBalanco) params.set('profissionalId', profissionalBalanco);
+          if (servicoBalanco) params.set('servicoId', servicoBalanco);
+          const dados = await apiFetch(`${API}/relatorios?${params}`);
           setBalanco(dados);
         } catch (e) { setBalanco(null); if (e.message) setMsg(e.message); }
         finally { setCarregandoBalanco(false); }
       })();
     }
-  }, [aba, dataFiltro, mesBalanco]);
+    if (aba === 'confirmacoes') {
+      (async () => {
+        setCarregandoConfirmacoes(true);
+        setErroConfirmacoes('');
+        try {
+          const dados = await apiFetch(`${API}/confirmacoes`);
+          setConfirmacoes(Array.isArray(dados) ? dados : []);
+        } catch (e) {
+          setConfirmacoes([]);
+          setErroConfirmacoes(e.message || 'Não foi possível carregar as confirmações.');
+        } finally {
+          setCarregandoConfirmacoes(false);
+        }
+      })();
+    }
+  }, [aba, dataFiltro, inicioBalanco, fimBalanco, profissionalBalanco, servicoBalanco]);
+
+  useEffect(() => {
+    if (!isAdmin || aba !== 'agendamentos') return;
+    apiFetch(`${API}/notificacoes/salao/status`)
+      .then(dados => setNotificacaoSalaoAtiva(Boolean(dados?.ativada)))
+      .catch(e => setErroAgendamentos(e.message || 'Não foi possível consultar as notificações do salão.'));
+  }, [aba, isAdmin]);
+
+  useEffect(() => {
+    if (aba !== 'balanco') return;
+    Promise.all([apiFetch(`${API}/profissionais`), apiFetch(`${API}/servicos`)])
+      .then(([listaProfissionais, listaServicos]) => {
+        setProfissionais(Array.isArray(listaProfissionais) ? listaProfissionais : []);
+        setServicos(Array.isArray(listaServicos) ? listaServicos : []);
+      })
+      .catch(e => setMsg(e.message || 'Não foi possível carregar os filtros do relatório.'));
+  }, [aba]);
 
   useEffect(() => {
     if (aba !== 'agendamentos') return;
@@ -430,6 +480,62 @@ export default function Painel() {
       setErroAgendamentos(e.message || 'Não foi possível atualizar o agendamento.');
     } finally {
       setStatusEmAtualizacao('');
+    }
+  };
+
+  const atualizarConfirmacao = async (agendamento, acao) => {
+    if (acao === 'cancelar' && !confirm(`Cancelar o agendamento de ${agendamento.nomeCliente}?`)) return;
+    setConfirmacaoEmAtualizacao(agendamento._id);
+    setErroConfirmacoes('');
+    try {
+      await apiFetch(`${API}/confirmacoes/${agendamento._id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ acao })
+      });
+      setConfirmacoes(lista => lista.filter(item => item._id !== agendamento._id));
+      setMsg(acao === 'confirmar' ? 'Agendamento confirmado.' : 'Agendamento cancelado.');
+    } catch (e) {
+      setErroConfirmacoes(e.message || 'Não foi possível atualizar a confirmação.');
+    } finally {
+      setConfirmacaoEmAtualizacao('');
+    }
+  };
+
+  const atualizarNotificacaoSalao = async () => {
+    setNotificacaoSalaoEmAtualizacao(true);
+    setErroAgendamentos('');
+    try {
+      if (notificacaoSalaoAtiva) {
+        await apiFetch(`${API}/notificacoes/salao/inscricao`, { method: 'DELETE' });
+        setNotificacaoSalaoAtiva(false);
+      } else {
+        if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+          throw new Error('Este navegador não oferece suporte a notificações push.');
+        }
+        let permissao = Notification.permission;
+        if (permissao === 'default') permissao = await Notification.requestPermission();
+        if (permissao !== 'granted') throw new Error('Permissão de notificações não concedida.');
+
+        const respostaChave = await fetch(`${API}/push/vapid-public-key`);
+        if (!respostaChave.ok) throw new Error('Não foi possível carregar a chave de notificações.');
+        const dadosChave = await respostaChave.json();
+        if (!dadosChave.publicKey) throw new Error('Notificações push não estão configuradas no servidor.');
+        const registro = await navigator.serviceWorker.ready;
+        const assinatura = await registro.pushManager.getSubscription()
+          || await registro.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: chaveVapidParaBytes(dadosChave.publicKey)
+          });
+        await apiFetch(`${API}/notificacoes/salao/inscricao`, {
+          method: 'PUT',
+          body: JSON.stringify({ assinatura: assinatura.toJSON() })
+        });
+        setNotificacaoSalaoAtiva(true);
+      }
+    } catch (e) {
+      setErroAgendamentos(e.message || 'Não foi possível atualizar as notificações do salão.');
+    } finally {
+      setNotificacaoSalaoEmAtualizacao(false);
     }
   };
 
@@ -586,6 +692,7 @@ export default function Painel() {
 
       <div style={{ display: 'flex', flexWrap: 'wrap' }}>
         <button style={estiloAba(aba === 'agendamentos')} onClick={() => setAba('agendamentos')}>Agend.</button>
+        <button style={estiloAba(aba === 'confirmacoes')} onClick={() => setAba('confirmacoes')}>Confirmações</button>
         <button style={estiloAba(aba === 'vendas')} onClick={() => setAba('vendas')}>Vendas</button>
         <button style={estiloAba(aba === 'produtos')} onClick={() => setAba('produtos')}>Produtos</button>
         <button style={estiloAba(aba === 'balanco')} onClick={() => setAba('balanco')}>Balanço</button>
@@ -629,6 +736,22 @@ export default function Painel() {
             <strong>{agendamentosAtivosDoDia}</strong>
             <span>{agendamentosAtivosDoDia === 1 ? 'agendamento no dia' : 'agendamentos no dia'}</span>
           </div>
+          {isAdmin && (
+            <div style={{ padding: '0 12px 12px' }}>
+              <button
+                type="button"
+                onClick={atualizarNotificacaoSalao}
+                disabled={notificacaoSalaoEmAtualizacao}
+                aria-pressed={notificacaoSalaoAtiva}
+              >
+                {notificacaoSalaoEmAtualizacao
+                  ? 'Atualizando notificações...'
+                  : notificacaoSalaoAtiva
+                    ? 'Desativar alerta de novos agendamentos'
+                    : 'Ativar alerta de novos agendamentos'}
+              </button>
+            </div>
+          )}
 
           {isAdmin && mostrarFormManual && (
             <form className="manual-appointment-form" onSubmit={criarAgendamentoManual}>
@@ -897,56 +1020,141 @@ export default function Painel() {
         />
       )}
 
+      {aba === 'confirmacoes' && (
+        <section style={{ padding: 12 }} aria-labelledby="confirmacoes-titulo">
+          <h1 id="confirmacoes-titulo">Agendamentos aguardando confirmação</h1>
+          {erroConfirmacoes && <p role="alert">{erroConfirmacoes}</p>}
+          {carregandoConfirmacoes && <p>Carregando confirmações...</p>}
+          {!carregandoConfirmacoes && !erroConfirmacoes && confirmacoes.length === 0 && (
+            <p>Nenhum agendamento aguardando confirmação.</p>
+          )}
+          {confirmacoes.map(item => (
+            <article key={item._id} className="appointment-item">
+              <div className="top">
+                <span className="prof">{item.nomeCliente}</span>
+                <span className="time">{item.data} · {item.horario}</span>
+              </div>
+              <div className="cliente">
+                {item.servico?.nome} · {item.profissional?.nome}
+              </div>
+              <div className="appointment-actions">
+                <button
+                  type="button"
+                  className="appointment-primary-button"
+                  disabled={confirmacaoEmAtualizacao === item._id}
+                  onClick={() => atualizarConfirmacao(item, 'confirmar')}
+                >
+                  Confirmar
+                </button>
+                <button
+                  type="button"
+                  disabled={confirmacaoEmAtualizacao === item._id}
+                  onClick={() => atualizarConfirmacao(item, 'cancelar')}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </article>
+          ))}
+        </section>
+      )}
+
       {aba === 'balanco' && (
-        <div style={{ padding: 12 }}>
-          <input type="month" value={mesBalanco} onChange={e => setMesBalanco(e.target.value)}
-            style={{ width: '100%', padding: 12, borderRadius: 8, border: '1px solid #ddd', marginBottom: 16 }} />
-          {carregandoBalanco && <p style={{ textAlign: 'center', color: '#888' }}>Carregando...</p>}
+        <section style={{ padding: 12 }} aria-labelledby="relatorio-titulo">
+          <h1 id="relatorio-titulo">Relatório de serviços finalizados</h1>
+          <div className="manual-form-grid">
+            <label>
+              <span>De</span>
+              <input type="date" value={inicioBalanco} onChange={e => setInicioBalanco(e.target.value)} />
+            </label>
+            <label>
+              <span>Até</span>
+              <input type="date" value={fimBalanco} onChange={e => setFimBalanco(e.target.value)} />
+            </label>
+            {isAdmin && (
+              <label>
+                <span>Profissional</span>
+                <select value={profissionalBalanco} onChange={e => setProfissionalBalanco(e.target.value)}>
+                  <option value="">Todos</option>
+                  {profissionais.map(item => <option key={item._id} value={item._id}>{item.nome}</option>)}
+                </select>
+              </label>
+            )}
+            <label>
+              <span>Serviço</span>
+              <select value={servicoBalanco} onChange={e => setServicoBalanco(e.target.value)}>
+                <option value="">Todos</option>
+                {servicos.map(item => <option key={item._id} value={item._id}>{item.nome}</option>)}
+              </select>
+            </label>
+          </div>
+          {carregandoBalanco && <p role="status">Carregando relatório...</p>}
           {!carregandoBalanco && balanco && (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 16 }}>
-                <div style={{ background: '#e8f5e9', borderRadius: 12, padding: 14, gridColumn: '1 / -1' }}>
-                  <div style={{ fontSize: 12, color: '#2e7d32' }}>Total (serviços + vendas)</div>
-                  <div style={{ fontSize: 22, fontWeight: 700, color: '#1b5e20' }}>
-                    {formatarMoeda(balanco.resumo.totalGeral ?? ((balanco.resumo.totalPrevisto || 0) + (balanco.resumo.totalVendas || 0)))}
-                  </div>
+              <p>
+                Período: {balanco.periodo.inicio} a {balanco.periodo.fim} · {balanco.resumo.quantidade} atendimentos
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, margin: '16px 0' }}>
+                <div className="appointment-item">
+                  <div className="cliente">Total de serviços</div>
+                  <strong>{formatarMoeda(balanco.resumo.totalServicos)}</strong>
                 </div>
-                <div style={{ background: '#f5f5f5', borderRadius: 12, padding: 14 }}>
-                  <div style={{ fontSize: 12, color: '#666' }}>Serviços</div>
-                  <div style={{ fontSize: 18, fontWeight: 700 }}>
-                    {formatarMoeda(balanco.resumo.totalPrevistoServicos ?? balanco.resumo.totalPrevisto)}
-                  </div>
+                <div className="appointment-item">
+                  <div className="cliente">Comissões</div>
+                  <strong>{formatarMoeda(balanco.resumo.totalComissao)}</strong>
                 </div>
-                <div style={{ background: '#e3f2fd', borderRadius: 12, padding: 14 }}>
-                  <div style={{ fontSize: 12, color: '#1565c0' }}>Vendas</div>
-                  <div style={{ fontSize: 18, fontWeight: 700, color: '#0d47a1' }}>
-                    {formatarMoeda(balanco.resumo.totalVendas || 0)}
-                  </div>
+                <div className="appointment-item">
+                  <div className="cliente">Parte do salão</div>
+                  <strong>{formatarMoeda(balanco.resumo.totalSalao)}</strong>
+                </div>
+                <div className="appointment-item">
+                  <div className="cliente">Vendas</div>
+                  <strong>{formatarMoeda(balanco.resumo.totalVendas)}</strong>
+                </div>
+                <div className="appointment-item">
+                  <div className="cliente">Total geral</div>
+                  <strong>{formatarMoeda(balanco.resumo.totalGeral)}</strong>
                 </div>
               </div>
-              {(balanco.porServico || []).map(s => (
-                <div key={s.servico} className="appointment-item">
-                  <div className="top"><span className="prof">{s.servico}</span><span className="time">{formatarMoeda(s.total)}</span></div>
+              <p>O filtro de serviço afeta os atendimentos; as vendas seguem somente o período e o profissional selecionados.</p>
+              <h2>Por profissional</h2>
+              {balanco.porProfissional.map(item => (
+                <div key={item.id} className="appointment-item">
+                  <div className="top"><span className="prof">{item.nome}</span><span className="time">{formatarMoeda(item.total)}</span></div>
+                  <div className="cliente">{item.quantidade} atendimentos · comissão {formatarMoeda(item.comissao)}</div>
                 </div>
               ))}
-              {(balanco.porProduto || []).map(p => (
-                <div key={p.produto} className="appointment-item" style={{ borderLeftColor: '#2e7d32' }}>
-                  <div className="top"><span className="prof">{p.produto}</span><span className="time">{formatarMoeda(p.total)}</span></div>
+              <h2>Por serviço</h2>
+              {balanco.porServico.map(item => (
+                <div key={item.id} className="appointment-item">
+                  <div className="top"><span className="prof">{item.nome}</span><span className="time">{formatarMoeda(item.total)}</span></div>
+                  <div className="cliente">{item.quantidade} atendimentos</div>
                 </div>
               ))}
-              <div className="section-title">Vendas ({(balanco.vendas || []).length})</div>
-              {(balanco.vendas || []).map(v => (
-                <div key={v._id} className="appointment-item" style={{ borderLeftColor: '#2e7d32' }}>
-                  <div className="top">
-                    <span className="prof">{v.nomeCliente || 'Avulso'}</span>
-                    <span className="time">{formatarMoeda(v.total)}</span>
-                  </div>
-                  <div className="cliente">{(v.itens || []).map(i => `${i.quantidade}x ${i.nome}`).join(' · ')}</div>
+              <h2>Atendimentos</h2>
+              {balanco.agendamentos.map(item => (
+                <div key={item._id} className="appointment-item">
+                  <div className="top"><span className="prof">{item.data} · {item.horario}</span><span className="time">{formatarMoeda(item.valor)}</span></div>
+                  <div className="cliente">{item.servico} · {item.profissional} · comissão {formatarMoeda(item.comissao)}</div>
+                </div>
+              ))}
+              <h2>Vendas por produto</h2>
+              {balanco.porProduto.map(item => (
+                <div key={item.produto} className="appointment-item">
+                  <div className="top"><span className="prof">{item.produto}</span><span className="time">{formatarMoeda(item.total)}</span></div>
+                  <div className="cliente">{item.quantidade} unidades</div>
+                </div>
+              ))}
+              <h2>Vendas</h2>
+              {balanco.vendas.map(item => (
+                <div key={item._id} className="appointment-item">
+                  <div className="top"><span className="prof">{item.data} · {item.nomeCliente || 'Avulso'}</span><span className="time">{formatarMoeda(item.total)}</span></div>
+                  <div className="cliente">{item.itens.map(produto => `${produto.quantidade}x ${produto.nome}`).join(' · ')}</div>
                 </div>
               ))}
             </>
           )}
-        </div>
+        </section>
       )}
 
       {aba === 'profissionais' && (
