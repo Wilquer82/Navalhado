@@ -25,7 +25,9 @@ const appointmentSchema = new mongoose.Schema({
     valorFinal: { type: Number, min: 0 },
     valorRestante: { type: Number, min: 0 },
     statusSinal: { type: String, enum: ['pendente', 'recebido'], default: 'pendente' },
-    aceiteSinal: { type: Boolean, default: false }
+    aceiteSinal: { type: Boolean, default: false },
+    sinalObrigatorio: { type: Boolean, default: false },
+    motivosSinal: { type: [String], default: [] }
   },
   observacoes: { type: String, default: '' },
   status: {
@@ -36,6 +38,8 @@ const appointmentSchema = new mongoose.Schema({
   comissaoValor: { type: Number, min: 0, default: undefined },
   comissaoPercentual: { type: Number, min: 0, max: 100, default: undefined },
   fidelidadeJaPontuada: { type: Boolean, default: false },
+  canceladoEm: { type: Date, default: null },
+  motivoCancelamento: { type: String, default: '', maxlength: 300 },
   criadoEm: { type: Date, default: Date.now },
   tokenConfirmacao: { type: String, unique: true, sparse: true }
 }, { timestamps: true });

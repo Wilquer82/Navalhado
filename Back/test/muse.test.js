@@ -19,6 +19,7 @@ const EventoAgenda = require('../models/EventoAgenda');
 const IdempotenciaMuse = require('../models/IdempotenciaMuse');
 const AuditoriaAcesso = require('../models/AuditoriaAcesso');
 const AssinaturaPushProfissional = require('../models/AssinaturaPushProfissional');
+const ListaEspera = require('../models/ListaEspera');
 const { JWT_SECRET } = require('../middlewares/auth');
 const museRouter = require('../routes/muse');
 const adminChavesRouter = require('../routes/admin-muse-chaves');
@@ -202,6 +203,7 @@ function montarCenario() {
     return this;
   };
 
+  ListaEspera.find = async () => [];
   Bloqueio.find = query => new FakeQuery(cenario.bloqueios.filter(b => corresponde(b, query)), cenario);
   Bloqueio.findOne = async query => cenario.bloqueios.find(b => corresponde(b, query)) || null;
   Bloqueio.prototype.save = async function save() {

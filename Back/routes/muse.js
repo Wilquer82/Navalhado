@@ -5,6 +5,9 @@ const EventoAgenda = require('../models/EventoAgenda');
 const Profissional = require('../models/Profissional');
 const Servico = require('../models/Servico');
 const AssinaturaPushProfissional = require('../models/AssinaturaPushProfissional');
+const ListaEspera = require('../models/ListaEspera');
+const SugestaoListaEspera = require('../models/SugestaoListaEspera');
+const Venda = require('../models/Venda');
 const { asyncHandler } = require('../middlewares/auth');
 const {
   autenticarMuse,
@@ -39,6 +42,9 @@ const {
   registrarEventoRemarcacao
 } = require('../services/eventosAgenda');
 const { registrarAuditoria } = require('../services/auditoria');
+const { gerarSugestoesHorarioLiberado, serializarSugestao } = require('../services/sugestoesListaEspera');
+const { clientesSemVoltar } = require('../services/relatorios');
+const { arred } = require('../services/comanda');
 
 const router = express.Router();
 const respostaErro = (res, status, mensagem) => res.status(status).json({ erro: mensagem });
@@ -346,8 +352,11 @@ router.post(
     const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim().slice(0, 300) : '';
     if (agendamento.status !== 'cancelado') {
       agendamento.status = 'cancelado';
+      agendamento.canceladoEm = new Date();
+      agendamento.motivoCancelamento = motivo || 'muse';
       await agendamento.save();
       await registrarEventoCancelamento(agendamento);
+      await gerarSugestoesHorarioLiberado(agendamento, { motivo: 'cancelamento' });
     }
     await auditoriaMuse(req, 'agendamento_cancelado', agendamento._id, { motivo });
     res.json({
@@ -406,6 +415,14 @@ router.post(
       throw error;
     }
     await registrarEventoRemarcacao(agendamento, { servico: vinculo?.servico });
+    // O horário antigo abriu: sugere quem da lista de espera combina.
+    if (antes.data !== data || antes.horarioInicio !== horarioInicio) {
+      await gerarSugestoesHorarioLiberado(agendamento, {
+        motivo: 'remarcacao',
+        dataLiberada: antes.data,
+        horarioInicioLiberado: antes.horarioInicio
+      });
+    }
     await auditoriaMuse(req, 'agendamento_remarcado', agendamento._id, {
       antes,
       depois: { data, horarioInicio }
@@ -607,6 +624,199 @@ router.post(
     }
     res.json({ mensagem: 'Evento confirmado.', eventoId: evento._id });
   })
+);
+
+function intervaloDoDia(data) {
+  const inicio = new Date(`${data}T00:00:00-03:00`);
+  return { inicio, fim: new Date(inicio.getTime() + 24 * 60 * 60 * 1000) };
+}
+function dataConsulta(req, res) {
+  const data = typeof req.query.data === 'string' && req.query.data.trim()
+    ? req.query.data.trim() : formatarDataAPI(new Date());
+  if (!dataValida(data)) {
+    respostaErro(res, 400, 'Data inválida (YYYY-MM-DD).');
+    return null;
+  }
+  return data;
+}
+
+// Briefing do dia (só a própria agenda): agenda, novos e não confirmados.
+router.get('/briefing', exigirEscopo('agenda:ler'), asyncHandler(async (req, res) => {
+  const data = dataConsulta(req, res);
+  if (!data) return;
+  const { inicio, fim } = intervaloDoDia(data);
+  const profissional = await profissionalDaChave(req);
+  if (!profissional) return respostaErro(res, 404, 'Profissional não encontrado.');
+  const agendamentos = await Appointment.find({
+    profissionalId: req.muse.profissionalId,
+    data: { $gte: inicio, $lt: fim },
+    status: { $ne: 'cancelado' }
+  }).populate('servicoId', 'nome preco duracaoMinutos').sort({ horarioInicio: 1 });
+
+  const agenda = [];
+  for (const agendamento of agendamentos) {
+    agenda.push(await comLinksWhatsApp(agendamento, profissional));
+  }
+  const naoConfirmados = agenda.filter(a => ['agendado', 'pendente'].includes(a.status));
+  // Novos: criados no próprio dia do briefing (chegaram desde ontem à noite
+  // na prática de quem consulta de manhã) ou primeira visita do cliente.
+  const historico = await Appointment.find({
+    profissionalId: req.muse.profissionalId,
+    data: { $lt: inicio },
+    status: { $ne: 'cancelado' }
+  }).sort({ data: -1 }).limit(1000);
+  const telefonesAntigos = new Set(historico.map(a =>
+    a.telefoneNormalizado || normalizarTelefoneBrasileiro(a.telefoneCliente)));
+  const novos = agenda.filter((a, indice) => {
+    const criadoEm = agendamentos[indice].createdAt;
+    const criadoHoje = criadoEm && formatarDataAPI(criadoEm) === data;
+    const primeiraVisita = !telefonesAntigos.has(
+      agendamentos[indice].telefoneNormalizado
+      || normalizarTelefoneBrasileiro(agendamentos[indice].telefoneCliente));
+    return criadoHoje || primeiraVisita;
+  });
+  res.json({
+    data,
+    profissional: { id: profissional._id, nome: profissional.nome },
+    totalAgendamentos: agenda.length,
+    confirmados: agenda.filter(a => a.status === 'confirmado').length,
+    agenda,
+    naoConfirmados,
+    novos
+  });
+}));
+
+// Fechamento do dia do próprio profissional: atendimentos, faltas e a
+// comissão DELE (nunca a dos outros). Faturamento só das próprias comandas.
+router.get('/fechamento', exigirEscopo('agenda:ler'), asyncHandler(async (req, res) => {
+  const data = dataConsulta(req, res);
+  if (!data) return;
+  const { inicio, fim } = intervaloDoDia(data);
+  const [agendamentos, comandas] = await Promise.all([
+    Appointment.find({
+      profissionalId: req.muse.profissionalId,
+      data: { $gte: inicio, $lt: fim }
+    }),
+    Venda.find({
+      profissionalId: req.muse.profissionalId,
+      data: { $gte: inicio, $lt: fim },
+      status: 'concluida'
+    })
+  ]);
+  const comandasPorAgendamento = new Set(
+    comandas.filter(c => c.agendamentoId).map(c => String(c.agendamentoId)));
+  let comissaoPropria = comandas.reduce((soma, c) => soma + Number(c.comissaoValor || 0), 0);
+  // Legado: finalizado sem comanda entra pela comissão gravada no agendamento.
+  for (const agendamento of agendamentos) {
+    if (['finalizado', 'concluido'].includes(agendamento.status)
+      && !comandasPorAgendamento.has(String(agendamento._id))) {
+      comissaoPropria += Number(agendamento.comissaoValor || 0);
+    }
+  }
+  const amanha = await Appointment.find({
+    profissionalId: req.muse.profissionalId,
+    data: { $gte: fim, $lt: new Date(fim.getTime() + 24 * 60 * 60 * 1000) },
+    status: { $in: ['agendado', 'pendente'] }
+  }).sort({ horarioInicio: 1 });
+  const porFormaPagamento = {};
+  for (const comanda of comandas) {
+    const forma = comanda.formaPagamento || 'nao_informado';
+    if (!porFormaPagamento[forma]) porFormaPagamento[forma] = { quantidade: 0, total: 0 };
+    porFormaPagamento[forma].quantidade += 1;
+    porFormaPagamento[forma].total = arred(porFormaPagamento[forma].total + Number(comanda.total || 0));
+  }
+  res.json({
+    data,
+    atendimentos: agendamentos.filter(a => ['finalizado', 'concluido'].includes(a.status)).length,
+    faltas: agendamentos.filter(a => a.status === 'nao_compareceu').length,
+    cancelamentos: agendamentos.filter(a => a.status === 'cancelado').length,
+    naoConfirmadosAmanha: amanha.map(a => serializarAgendamentoMuse(a)),
+    comissaoPropria: arred(comissaoPropria),
+    faturamentoProprio: arred(comandas.reduce((soma, c) => soma + Number(c.total || 0), 0)),
+    porFormaPagamento
+  });
+}));
+
+// Clientes sumidos da própria agenda, com wa.me pronto. Nada é enviado:
+// o profissional aprova antes (requerAprovacao).
+router.get('/clientes-sumidos', exigirEscopo('clientes:ler'), asyncHandler(async (req, res) => {
+  const data = dataConsulta(req, res);
+  if (!data) return;
+  const diasBruto = Number(req.query.dias || 45);
+  const dias = Number.isFinite(diasBruto)
+    ? Math.min(365, Math.max(7, Math.floor(diasBruto))) : 45;
+  const limiteBruto = Number(req.query.limite || 20);
+  const limite = Number.isFinite(limiteBruto)
+    ? Math.min(50, Math.max(1, Math.floor(limiteBruto))) : 20;
+  const agendamentos = await Appointment.find({
+    profissionalId: req.muse.profissionalId
+  }).sort({ data: -1 }).limit(2000);
+  const referencia = new Date(`${data}T12:00:00-03:00`);
+  const clientes = clientesSemVoltar(agendamentos, { dias, referencia }).slice(0, limite);
+  res.json({ data, dias, requerAprovacao: true, clientes });
+}));
+
+// Sugestões da lista de espera para horários que abriram na própria agenda.
+router.get('/lista-espera/sugestoes', exigirEscopo('eventos:ler'), asyncHandler(async (req, res) => {
+  const status = typeof req.query.status === 'string' && req.query.status.trim()
+    ? req.query.status.trim() : 'pendente';
+  if (!['pendente', 'acionada', 'descartada', 'todas'].includes(status)) {
+    return respostaErro(res, 400, 'Status inválido.');
+  }
+  const query = { profissionalId: req.muse.profissionalId };
+  if (status !== 'todas') query.status = status;
+  const sugestoes = await SugestaoListaEspera.find(query).sort({ createdAt: -1 }).limit(50);
+  res.json({
+    requerAprovacao: true,
+    aviso: 'Nada foi enviado. Mostre ao profissional e só abra o link wa.me com a aprovação dele.',
+    sugestoes: sugestoes.map(serializarSugestao)
+  });
+}));
+
+async function decidirSugestao(req, res, decisao) {
+  const id = sanitizarObjectId(req.params.id);
+  if (!id) return respostaErro(res, 400, 'ID inválido.');
+  const sugestao = await SugestaoListaEspera.findOne({
+    _id: id, profissionalId: req.muse.profissionalId
+  });
+  if (!sugestao) return respostaErro(res, 404, 'Sugestão não encontrada.');
+  if (sugestao.status === 'pendente') {
+    sugestao.status = decisao;
+    if (decisao === 'acionada') {
+      sugestao.acionadaEm = new Date();
+      const entrada = await ListaEspera.findById(sugestao.listaEsperaId);
+      if (entrada && entrada.status === 'pendente') {
+        entrada.status = 'notificado';
+        entrada.notificadoEm = new Date();
+        await entrada.save();
+      }
+    } else {
+      sugestao.descartadaEm = new Date();
+    }
+    await sugestao.save();
+  }
+  await auditoriaMuse(req, `sugestao_lista_espera_${decisao}`, sugestao.agendamentoOrigemId, {
+    sugestaoId: String(sugestao._id)
+  });
+  res.json({
+    mensagem: decisao === 'acionada'
+      ? 'Sugestão acionada. Abra o link wa.me para falar com o cliente.'
+      : 'Sugestão descartada.',
+    sugestao: serializarSugestao(sugestao)
+  });
+}
+
+router.post(
+  '/lista-espera/sugestoes/:id/acionar',
+  exigirEscopo('agenda:escrever'),
+  exigirIdempotencia,
+  asyncHandler(async (req, res) => decidirSugestao(req, res, 'acionada'))
+);
+router.post(
+  '/lista-espera/sugestoes/:id/descartar',
+  exigirEscopo('agenda:escrever'),
+  exigirIdempotencia,
+  asyncHandler(async (req, res) => decidirSugestao(req, res, 'descartada'))
 );
 
 function assinaturaPushValida(assinatura) {

@@ -165,6 +165,8 @@ export default function Agendar() {
   const [usarSinalPix, setUsarSinalPix] = useState(false);
   const [aceiteSinal, setAceiteSinal] = useState(false);
   const [mensagemPix, setMensagemPix] = useState('');
+  const [politicaAntiFalta, setPoliticaAntiFalta] = useState(null);
+  const [avaliacaoSinal, setAvaliacaoSinal] = useState(null);
   const servicosRequestRef = useRef(null);
 
   useEffect(() => () => servicosRequestRef.current?.abort(), []);
@@ -209,7 +211,15 @@ export default function Agendar() {
 
   const profissionalId = dados.profissional?._id;
   const servicoId = dados.servico?._id;
-  const valoresPix = calcularSinalPix(dados.servico?.preco);
+  const valoresPixBase = calcularSinalPix(dados.servico?.preco);
+  const valoresPix = avaliacaoSinal ? {
+    original: valoresPixBase.original,
+    sinal: avaliacaoSinal.valorSinal,
+    desconto: avaliacaoSinal.desconto,
+    total: avaliacaoSinal.valorFinal,
+    restante: avaliacaoSinal.valorRestante
+  } : valoresPixBase;
+  const sinalObrigatorio = avaliacaoSinal?.sinalObrigatorio === true;
   const whatsappProfissional = sucesso ? criarLinkWhatsAppProfissional(dados) : null;
   const eventoCalendario = sucesso && dados.servico
     ? criarEventoCalendario({
@@ -254,6 +264,44 @@ export default function Agendar() {
     return () => controller.abort();
   }, [dataSel, profissionalId, servicoId]);
 
+  useEffect(() => {
+    fetch(`${API}/configuracao/publica`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => setPoliticaAntiFalta(d?.politicaAntiFalta || null))
+      .catch(() => setPoliticaAntiFalta(null));
+  }, []);
+
+  // Avalia o sinal seletivo antes de confirmar (pico/falta anterior).
+  useEffect(() => {
+    if (step !== 4 || !profissionalId || !servicoId || !dados.data || !dados.horario) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`${API}/agendamentos/avaliar-sinal`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          profissionalId,
+          servicoId,
+          data: dados.data,
+          horarioInicio: dados.horario,
+          telefoneCliente: (dados.telefone || '').replace(/\D/g, '')
+        })
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(avaliacao => {
+          if (!avaliacao) return;
+          setAvaliacaoSinal(avaliacao);
+          setPoliticaAntiFalta(avaliacao.politicaAntiFalta || null);
+          if (avaliacao.sinalObrigatorio) setUsarSinalPix(true);
+        })
+        .catch(() => {});
+    }, 400);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [step, profissionalId, servicoId, dados.data, dados.horario, dados.telefone]);
+
   const selecionarProfissional = p => {
     servicosRequestRef.current?.abort();
     const controller = new AbortController();
@@ -262,6 +310,7 @@ export default function Agendar() {
     setUsarSinalPix(false);
     setAceiteSinal(false);
     setMensagemPix('');
+    setAvaliacaoSinal(null);
     setServicos([]);
     setErroAgendamento('');
     setCarregandoServicos(true);
@@ -402,6 +451,7 @@ export default function Agendar() {
     setUsarSinalPix(false);
     setAceiteSinal(false);
     setMensagemPix('');
+    setAvaliacaoSinal(null);
   };
 
   const copiarChavePix = async () => {
@@ -685,8 +735,8 @@ export default function Agendar() {
             <div className="row"><span>Observação</span><span>{dados.observacoes?.trim() || 'Nenhuma'}</span></div>
             {usarSinalPix ? (
               <>
-                <div className="row"><span>Sinal PIX (50%)</span><span>{formatarMoeda(valoresPix.sinal)}</span></div>
-                <div className="row"><span>Desconto (10%)</span><span>-{formatarMoeda(valoresPix.desconto)}</span></div>
+                <div className="row"><span>Sinal PIX{sinalObrigatorio ? ' (obrigatório para este horário)' : ''}</span><span>{formatarMoeda(valoresPix.sinal)}</span></div>
+                <div className="row"><span>Desconto</span><span>-{formatarMoeda(valoresPix.desconto)}</span></div>
                 <div className="row"><span>Total com desconto</span><span>{formatarMoeda(valoresPix.total)}</span></div>
                 <div className="row total"><span>Saldo restante</span><span>{formatarMoeda(valoresPix.restante)}</span></div>
               </>
@@ -695,6 +745,19 @@ export default function Agendar() {
             )}
           </div>
 
+          {politicaAntiFalta?.ativa && (
+            <div className="summary" role="note">
+              <h4>Política de cancelamento</h4>
+              <p>
+                Cancelamento online até {politicaAntiFalta.antecedenciaCancelamentoHoras}h antes do horário.
+                {sinalObrigatorio
+                  ? ' Para este horário o sinal Pix é necessário para reservar.'
+                  : ' O sinal Pix é opcional para este horário.'}
+              </p>
+              <p>{politicaAntiFalta.textoReembolso}</p>
+            </div>
+          )}
+
           {dados.profissional?.chavePix ? (
             <>
               <div className="form-group" style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
@@ -702,6 +765,7 @@ export default function Agendar() {
                   id="usarSinalPix"
                   type="checkbox"
                   checked={usarSinalPix}
+                  disabled={sinalObrigatorio}
                   onChange={e => {
                     setUsarSinalPix(e.target.checked);
                     setAceiteSinal(false);
@@ -710,7 +774,9 @@ export default function Agendar() {
                   style={{ marginTop: 4 }}
                 />
                 <label htmlFor="usarSinalPix" style={{ margin: 0, fontWeight: 400 }}>
-                  Quero pagar 50% do valor adiantado via PIX e ganhar 10% de desconto.
+                  {sinalObrigatorio
+                    ? `Sinal Pix de ${formatarMoeda(valoresPix.sinal)} para garantir este horário.`
+                    : `Quero pagar ${politicaAntiFalta?.sinalValorFixo > 0 ? formatarMoeda(politicaAntiFalta.sinalValorFixo) : `${politicaAntiFalta?.sinalPercentual ?? 50}% do valor`} adiantado via PIX e ganhar ${politicaAntiFalta?.descontoSinalPercentual ?? 10}% de desconto.`}
                 </label>
               </div>
               {usarSinalPix && (
@@ -736,7 +802,10 @@ export default function Agendar() {
                       style={{ marginTop: 4 }}
                     />
                     <label htmlFor="aceiteSinal" style={{ margin: 0, fontWeight: 400 }}>
-                      Confirmo e me comprometo a pagar 50% do valor para garantir meu agendamento e estou ciente que em caso de falta, sem justificativa, o valor não será reembolsado.
+                      Confirmo e me comprometo a pagar o sinal de {formatarMoeda(valoresPix.sinal)} para garantir meu agendamento.
+                      {politicaAntiFalta?.ativa
+                        ? ` ${politicaAntiFalta.textoReembolso}`
+                        : ' Estou ciente que em caso de falta, sem justificativa, o valor não será reembolsado.'}
                     </label>
                   </div>
                 </>

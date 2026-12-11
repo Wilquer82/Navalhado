@@ -138,7 +138,11 @@ router.get('/balanco', autenticar, asyncHandler(async (req, res) => {
   let qtdVendas = 0;
 
   const listaVendas = vendas.map(v => {
-    totalVendas += Number(v.total || 0);
+    // Comanda do atendimento já conta o serviço em totalPrevistoServicos;
+    // aqui entra só a parte de produtos para não contar em dobro.
+    totalVendas += v.agendamentoId
+      ? (v.itens || []).reduce((soma, item) => soma + Number(item.subtotal || 0), 0)
+      : Number(v.total || 0);
     qtdVendas += 1;
     for (const item of v.itens || []) {
       const nome = item.nome || 'Produto';

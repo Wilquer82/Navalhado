@@ -18,7 +18,8 @@ const models = [
   './models/EventoAgenda',
   './models/AuditoriaAcesso',
   './models/IdempotenciaMuse',
-  './models/AssinaturaPushProfissional'
+  './models/AssinaturaPushProfissional',
+  './models/SugestaoListaEspera'
 ];
 
 models.forEach(m => require(m));
@@ -35,6 +36,8 @@ const fidelidadeRoutes = require('./routes/fidelidade');
 const listaEsperaRoutes = require('./routes/lista-espera');
 const museRoutes = require('./routes/muse');
 const adminMuseChavesRoutes = require('./routes/admin-muse-chaves');
+const adminRelatoriosRoutes = require('./routes/admin-relatorios');
+const configuracaoRoutes = require('./routes/configuracao');
 const { configuracaoVapid } = require('./services/lembretes');
 
 const app = express();
@@ -103,6 +106,8 @@ app.use('/api/fidelidade', fidelidadeRoutes);
 app.use('/api/lista-espera', listaEsperaRoutes);
 app.use('/api/muse/v1', museRoutes);
 app.use('/api/admin/muse-chaves', adminMuseChavesRoutes);
+app.use('/api/admin', adminRelatoriosRoutes);
+app.use('/api/configuracao', configuracaoRoutes);
 
 // Chave pública VAPID
 app.get('/api/push/vapid-public-key', (req, res) => {

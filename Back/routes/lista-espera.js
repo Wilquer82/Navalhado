@@ -3,7 +3,7 @@ const { autenticar, asyncHandler } = require('../middlewares/auth');
 const ListaEspera = require('../models/ListaEspera');
 const Servico = require('../models/Servico');
 const Profissional = require('../models/Profissional');
-const { normalizarTelefoneBrasileiro, sanitizarObjectId } = require('../services/validacoes');
+const { normalizarTelefoneBrasileiro, sanitizarObjectId, dataValida, horarioValido } = require('../services/validacoes');
 const { criarRateLimit } = require('../middlewares/rateLimit');
 const limiteListaEspera = criarRateLimit({ janelaMs: 15 * 60 * 1000, max: 20 });
 
@@ -12,6 +12,14 @@ const respostaErro = (res, status, mensagem) => res.status(status).json({ erro: 
 
 router.post('/', limiteListaEspera, asyncHandler(async (req, res) => {
   const { nome, telefone, servicoId, profissionalId } = req.body;
+  const dataPreferida = typeof req.body.dataPreferida === 'string' ? req.body.dataPreferida.trim() : '';
+  const horarioInicioPreferido = typeof req.body.horarioInicioPreferido === 'string' ? req.body.horarioInicioPreferido.trim() : '';
+  const horarioFimPreferido = typeof req.body.horarioFimPreferido === 'string' ? req.body.horarioFimPreferido.trim() : '';
+  if (dataPreferida && !dataValida(dataPreferida)) return respostaErro(res, 400, 'Data preferida inválida.');
+  if ((horarioInicioPreferido && !horarioValido(horarioInicioPreferido))
+    || (horarioFimPreferido && !horarioValido(horarioFimPreferido))) {
+    return respostaErro(res, 400, 'Janela de horário preferida inválida.');
+  }
   if (!nome || !telefone || !servicoId) {
     return respostaErro(res, 400, 'Campos obrigatórios faltando.');
   }
@@ -27,7 +35,10 @@ router.post('/', limiteListaEspera, asyncHandler(async (req, res) => {
     nome,
     telefoneNormalizado,
     servicoId,
-    profissionalId: profissionalId || null
+    profissionalId: profissionalId || null,
+    dataPreferida,
+    horarioInicioPreferido,
+    horarioFimPreferido
   });
   await entrada.save();
   res.status(201).json({ mensagem: 'Inscrito na lista de espera.', entrada });

@@ -27,7 +27,7 @@ function dedupeKey(agendamento, tipo) {
 // Cria (ou reaproveita) um evento. Dedupe pela dedupeKey única:
 // - já existe pendente/entregue/confirmado -> devolve o existente, sem duplicar;
 // - existe invalidado (ex.: lembrete de horário antigo que voltou) -> reativa.
-async function criarEvento({ agendamento, tipo, disponivelEm, servico }, { modelo = EventoAgenda } = {}) {
+async function criarEvento({ agendamento, tipo, disponivelEm, servico, payloadExtra }, { modelo = EventoAgenda } = {}) {
   const chave = dedupeKey(agendamento, tipo);
   const dados = {
     profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
@@ -35,7 +35,7 @@ async function criarEvento({ agendamento, tipo, disponivelEm, servico }, { model
     tipo,
     dedupeKey: chave,
     disponivelEm,
-    payload: payloadDoAgendamento(agendamento, servico)
+    payload: { ...payloadDoAgendamento(agendamento, servico), ...(payloadExtra || {}) }
   };
 
   const existente = await modelo.findOne({ dedupeKey: chave });

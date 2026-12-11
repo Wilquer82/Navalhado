@@ -35,8 +35,10 @@ MONGO_URI=... node scripts/gerar-chave-muse.js --profissional "Nome Exato"
 ```
 
 Escopos disponíveis: `agenda:ler`, `agenda:escrever`, `bloqueios:escrever`,
-`eventos:ler`, `clientes:ler`. Sem escopo de produtos, vendas, balanço,
-comissão, chave Pix ou dados de outros profissionais.
+`eventos:ler`, `clientes:ler`. Sem escopo de produtos, vendas, balanço do
+salão, chave Pix ou dados de outros profissionais. A única informação
+financeira do Muse é o **fechamento/comissão do próprio profissional**
+(abaixo), sempre escopada pela chave.
 
 ## Como o Muse do profissional chama a API
 
@@ -92,10 +94,84 @@ curl -X POST "$API/api/muse/v1/folgas" \
 
 Antes de cancelar/remarcar, o Muse deve confirmar com o profissional.
 
+## Briefing, fechamento, clientes sumidos e lista de espera
+
+Tudo escopado à própria agenda. Exemplos de comandos do profissional e a
+chamada correspondente:
+
+```bash
+# "Como está meu dia?" — agenda, novos e não confirmados (agenda:ler)
+curl "$API/api/muse/v1/briefing?data=2027-01-14" -H "Authorization: Bearer <chave>"
+
+# "Quanto fiz hoje?" — atendimentos, faltas, comissão PRÓPRIA e quem
+# ainda não confirmou amanhã (agenda:ler)
+curl "$API/api/muse/v1/fechamento?data=2027-01-14" -H "Authorization: Bearer <chave>"
+
+# "Quem sumiu?" — sem voltar há X dias (padrão 45), com link wa.me pronto.
+# NADA é enviado: o profissional aprova antes de abrir o link (clientes:ler)
+curl "$API/api/muse/v1/clientes-sumidos?dias=45" -H "Authorization: Bearer <chave>"
+```
+
+Lista de espera acionável: quando um horário abre (cancelamento ou
+remarcação, por qualquer canal), o backend gera sugestões para o
+profissional dono com quem da lista combina (mesmo serviço, profissional
+igual ou qualquer um, janela de data/horário preferida) e um evento
+`horario_liberado` na caixa de eventos. A mensagem vai pronta no link
+`wa.me`, mas **nunca é enviada automaticamente** — o Muse mostra a
+sugestão, o profissional aprova, e só então aciona e abre o link:
+
+```bash
+# Sugestões pendentes (eventos:ler)
+curl "$API/api/muse/v1/lista-espera/sugestoes" -H "Authorization: Bearer <chave>"
+
+# Profissional aprovou chamar: marca acionada (agenda:escrever + idempotência)
+curl -X POST "$API/api/muse/v1/lista-espera/sugestoes/<id>/acionar" \
+  -H "Authorization: Bearer <chave>" -H "Idempotency-Key: <uuid>" \
+  -H "Content-Type: application/json" -d '{}'
+
+# Não quer chamar: descarta a sugestão
+curl -X POST "$API/api/muse/v1/lista-espera/sugestoes/<id>/descartar" \
+  -H "Authorization: Bearer <chave>" -H "Idempotency-Key: <uuid>" \
+  -H "Content-Type: application/json" -d '{}'
+```
+
+Ao entrar na lista de espera o cliente pode informar janela preferida
+(`dataPreferida`, `horarioInicioPreferido`, `horarioFimPreferido` no
+`POST /api/lista-espera`); sem janela, qualquer horário do serviço serve.
+
+## Comanda, relatórios do dono e política anti-falta (painel/admin)
+
+- **Comanda**: ao iniciar o atendimento abre a comanda ligada ao
+  agendamento; ao finalizar (painel, botão "Finalizar (comanda)" ou
+  `POST /api/agendamentos/:id/finalizar` com `formaPagamento`, `desconto`
+  e `produtos` opcionais) ela fecha com serviço + produtos, forma de
+  pagamento e comissão pela regra do profissional (% sobre o serviço
+  líquido do desconto proporcional). Finalizar de novo devolve a mesma
+  comanda, sem duplicar nem baixar estoque outra vez. Fechamento do dia:
+  `GET /api/vendas/fechamento-dia?data=YYYY-MM-DD` (admin: salão inteiro;
+  profissional: só o próprio), com totais por forma de pagamento e por
+  profissional.
+- **Relatórios/exportação (só admin)**: `GET /api/admin/relatorios?periodo=dia|semana|mes&data=YYYY-MM-DD`
+  (faturamento, por profissional/serviço, faltas/cancelamentos, clientes
+  sem voltar) e `GET /api/admin/exportar/clientes|agendamentos|financeiro?de=&ate=`
+  em CSV. No painel, aba **Gestão** (só admin). Profissional não exporta a
+  base dos outros.
+- **Política anti-falta (admin configura na aba Gestão ou
+  `PUT /api/configuracao`)**: padrão **desligada** — sinal Pix só opcional,
+  como sempre foi. Ao ligar: antecedência mínima de cancelamento do
+  cliente (`POST /api/agendamentos/:id/cancelar-cliente` com o telefone),
+  sinal seletivo só em horário de pico (dias/janela configuráveis) e/ou
+  para cliente com falta anterior, percentual ou valor fixo do sinal,
+  desconto do sinal e texto de reembolso exibido ao cliente antes de
+  confirmar (tela pública lê `GET /api/configuracao/publica` e
+  `POST /api/agendamentos/avaliar-sinal`). Não ligue sinal para todo mundo:
+  afasta cliente novo; o seletivo protege a agenda onde ela sangra.
+
 ## Avisos ao profissional: caixa de eventos + polling
 
 Ao criar/cancelar/remarcar (site, painel ou Muse), o backend grava eventos
-`novo_agendamento`, `cancelado`, `remarcado` e `lembrete_15min` (disponível
+`novo_agendamento`, `cancelado`, `remarcado`, `lembrete_15min` e
+`horario_liberado` (quando há sugestão de lista de espera aguardando aprovação) (disponível
 15 minutos antes do atendimento) na caixa do profissional, com deduplicação.
 Cancelar invalida o lembrete pendente; remarcar invalida o antigo e cria novo.
 

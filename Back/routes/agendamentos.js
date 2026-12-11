@@ -17,8 +17,15 @@ const {
   servicoDoProfissional,
   validarAgendamento,
   linksNotificacao,
-  serializarAgendamento
+  serializarAgendamento,
+  obterConfiguracao
 } = require('../services/agenda');
+const {
+  normalizarPolitica, avaliarSinal, valoresSinal,
+  avaliarCancelamentoCliente, politicaPublica
+} = require('../services/politicaAntiFalta');
+const { garantirComanda, fecharComanda, serializarComanda } = require('../services/comanda');
+const { gerarSugestoesHorarioLiberado } = require('../services/sugestoesListaEspera');
 const { criarRateLimit } = require('../middlewares/rateLimit');
 const {
   registrarEventosNovoAgendamento,
@@ -52,6 +59,49 @@ function assinaturaPushValida(assinatura) {
   }
 }
 
+async function faltasAnterioresDoTelefone(telefoneNormalizado) {
+  if (!telefoneNormalizado) return 0;
+  const faltas = await Appointment.find({
+    telefoneNormalizado, status: 'nao_compareceu'
+  });
+  return faltas.length;
+}
+
+// Prévia do sinal seletivo para a tela pública mostrar ANTES de confirmar.
+// Retorna só obrigatoriedade/motivo/valor — nunca detalhes do histórico.
+router.post('/avaliar-sinal', limiteAgendamentoPublico, asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const profissionalId = sanitizarObjectId(body.profissionalId);
+  const servicoId = sanitizarObjectId(body.servicoId);
+  const data = String(body.data || '').trim();
+  const horarioInicio = String(body.horarioInicio || body.horario || '').trim();
+  const telefoneNormalizado = normalizarTelefoneBrasileiro(
+    String(body.telefoneCliente || body.telefone || ''));
+  if (!profissionalId || !servicoId || !dataValida(data) || !horarioValido(horarioInicio)) {
+    return respostaErro(res, 400, 'Informe profissional, serviço, data e horário válidos.');
+  }
+  const profissional = await Profissional.findOne({ _id: profissionalId, ativo: true });
+  if (!profissional) return respostaErro(res, 404, 'Profissional não encontrado.');
+  const vinculo = await servicoDoProfissional(profissional, servicoId);
+  if (!vinculo) return respostaErro(res, 400, 'Serviço não atendido por este profissional.');
+  const config = await obterConfiguracao();
+  const politica = normalizarPolitica(config.politicaAntiFalta);
+  const faltas = await faltasAnterioresDoTelefone(telefoneNormalizado);
+  const avaliacao = avaliarSinal({ politica, data, horarioInicio, faltasAnteriores: faltas });
+  const valores = valoresSinal({
+    politica, preco: vinculo.vinculo.preco, obrigatorio: avaliacao.obrigatorio
+  });
+  res.json({
+    sinalObrigatorio: avaliacao.obrigatorio,
+    motivos: avaliacao.motivos,
+    valorSinal: valores.valorSinal,
+    valorFinal: valores.valorFinal,
+    desconto: valores.desconto,
+    valorRestante: valores.valorRestante,
+    politicaAntiFalta: politicaPublica(politica)
+  });
+}));
+
 router.post('/', limiteAgendamentoPublico, autenticarOpcional, asyncHandler(async (req, res) => {
   const body = req.body || {};
   const profissionalId = sanitizarObjectId(body.profissionalId);
@@ -84,6 +134,18 @@ router.post('/', limiteAgendamentoPublico, autenticarOpcional, asyncHandler(asyn
   if (!profissional) return respostaErro(res, 404, 'Profissional não encontrado.');
   const vinculo = await servicoDoProfissional(profissional, servicoId);
   if (!vinculo) return respostaErro(res, 400, 'Serviço não atendido por este profissional.');
+  // Política anti-falta: sinal seletivo obrigatório (pico/falta anterior)
+  // quando ativa; desligada, vale o sinal opcional de sempre.
+  const configSalao = await obterConfiguracao();
+  const politica = normalizarPolitica(configSalao.politicaAntiFalta);
+  const faltas = await faltasAnterioresDoTelefone(telefoneNormalizado);
+  const avaliacaoSinal = avaliarSinal({
+    politica, data, horarioInicio, faltasAnteriores: faltas
+  });
+  if (avaliacaoSinal.obrigatorio && !usarSinalPix) {
+    return respostaErro(res, 400,
+      'Para este horário é necessário o sinal Pix para reservar. ' + politica.textoReembolso);
+  }
   if (usarSinalPix && !String(profissional.chavePix || '').trim()) {
     return respostaErro(res, 400, 'Este profissional ainda não cadastrou uma chave PIX.');
   }
@@ -91,17 +153,25 @@ router.post('/', limiteAgendamentoPublico, autenticarOpcional, asyncHandler(asyn
     return respostaErro(res, 400, 'Confirme o compromisso de pagamento do sinal para continuar.');
   }
   const duracao = vinculo.vinculo.duracaoMinutos;
-  const valorOriginalCentavos = Math.round(Number(vinculo.vinculo.preco) * 100);
-  const valorSinalCentavos = usarSinalPix ? Math.round(valorOriginalCentavos / 2) : 0;
-  const descontoCentavos = usarSinalPix ? Math.round(valorOriginalCentavos / 10) : 0;
+  const valores = usarSinalPix
+    ? valoresSinal({ politica, preco: vinculo.vinculo.preco, obrigatorio: avaliacaoSinal.obrigatorio })
+    : {
+        valorOriginal: Number(vinculo.vinculo.preco),
+        valorSinal: 0, desconto: 0,
+        valorFinal: Number(vinculo.vinculo.preco),
+        valorRestante: Number(vinculo.vinculo.preco),
+        sinalObrigatorio: false
+      };
   const pagamento = {
     tipo: usarSinalPix ? 'sinal_pix' : 'integral',
-    valorOriginal: valorOriginalCentavos / 100,
-    valorSinal: valorSinalCentavos / 100,
-    desconto: descontoCentavos / 100,
-    valorFinal: (valorOriginalCentavos - descontoCentavos) / 100,
-    valorRestante: (valorOriginalCentavos - descontoCentavos - valorSinalCentavos) / 100,
-    aceiteSinal
+    valorOriginal: valores.valorOriginal,
+    valorSinal: valores.valorSinal,
+    desconto: valores.desconto,
+    valorFinal: valores.valorFinal,
+    valorRestante: valores.valorRestante,
+    aceiteSinal,
+    sinalObrigatorio: avaliacaoSinal.obrigatorio,
+    motivosSinal: avaliacaoSinal.motivos
   };
   const validacao = await validarAgendamento({ profissionalId, servicoId, data, horarioInicio, duracaoMinutos: duracao });
   if (validacao.erro) return respostaErro(res, 400, validacao.erro);
@@ -145,6 +215,7 @@ router.post('/', limiteAgendamentoPublico, autenticarOpcional, asyncHandler(asyn
   res.status(201).json({
     ...dadosAgendamento,
     ...(usarSinalPix ? { chavePix: profissional.chavePix } : {}),
+    politicaAntiFalta: politicaPublica(politica),
     whatsappCliente
   });
 }));
@@ -156,6 +227,141 @@ router.get('/confirmar/:token', (req, res) => {
     erro: 'Confirmação por link desativada. O profissional confirma pelo painel ou pelo Muse.'
   });
 });
+
+// Cancelamento pelo próprio cliente (telefone confere com o do agendamento),
+// respeitando a antecedência mínima da política anti-falta.
+router.post('/:id/cancelar-cliente', limiteAgendamentoPublico, asyncHandler(async (req, res) => {
+  const id = sanitizarObjectId(req.params.id);
+  if (!id) return respostaErro(res, 400, 'ID inválido.');
+  const telefoneNormalizado = normalizarTelefoneBrasileiro(
+    String(req.body?.telefoneCliente || req.body?.telefone || ''));
+  if (!telefoneNormalizado) return respostaErro(res, 400, 'Telefone inválido.');
+  const agendamento = await Appointment.findOne({ _id: id, telefoneNormalizado });
+  if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado para este telefone.');
+  if (agendamento.status === 'cancelado') {
+    return res.json({ mensagem: 'Agendamento já estava cancelado.' });
+  }
+  if (['finalizado', 'concluido', 'em_atendimento', 'nao_compareceu'].includes(agendamento.status)) {
+    return respostaErro(res, 409, 'Este agendamento não pode mais ser cancelado.');
+  }
+  const config = await obterConfiguracao();
+  const politica = normalizarPolitica(config.politicaAntiFalta);
+  const inicioEm = agendamento.inicioEm
+    || new Date(`${formatarDataSegura(agendamento.data)}T${agendamento.horarioInicio}:00-03:00`);
+  const avaliacao = avaliarCancelamentoCliente({ politica, inicioEm });
+  if (!avaliacao.permitido) {
+    return res.status(409).json({
+      erro: avaliacao.motivo === 'fora_do_prazo'
+        ? `Cancelamento online só até ${politica.antecedenciaCancelamentoHoras}h antes do horário. Fale com o salão.`
+        : 'Este horário já começou ou passou. Fale com o salão.',
+      politicaAntiFalta: politicaPublica(politica)
+    });
+  }
+  agendamento.status = 'cancelado';
+  agendamento.canceladoEm = new Date();
+  agendamento.motivoCancelamento = 'cliente';
+  await agendamento.save();
+  await registrarEventoCancelamento(agendamento);
+  await gerarSugestoesHorarioLiberado(agendamento, { motivo: 'cancelamento' });
+  await registrarAuditoria({
+    origem: 'publico', acao: 'agendamento_cancelado_cliente',
+    profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
+    agendamentoId: agendamento._id,
+    detalhes: {
+      sinal: agendamento.pagamento?.tipo === 'sinal_pix'
+        ? { valorSinal: agendamento.pagamento.valorSinal, statusSinal: agendamento.pagamento.statusSinal }
+        : null
+    },
+    ip: req.ip || ''
+  });
+  res.json({
+    mensagem: 'Agendamento cancelado.',
+    textoReembolso: politica.textoReembolso,
+    politicaAntiFalta: politicaPublica(politica)
+  });
+}));
+
+function formatarDataSegura(data) {
+  const d = data instanceof Date ? data : new Date(data);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(d);
+}
+
+async function agendamentoDoPainel(req, res) {
+  const id = sanitizarObjectId(req.params.id);
+  if (!id) { respostaErro(res, 400, 'ID inválido.'); return null; }
+  const filtro = { _id: id };
+  if (req.auth.role !== 'admin') {
+    if (!req.auth.profissionalId) { respostaErro(res, 403, 'Acesso negado.'); return null; }
+    filtro.profissionalId = req.auth.profissionalId;
+  }
+  const agendamento = await Appointment.findOne(filtro);
+  if (!agendamento) { respostaErro(res, 404, 'Agendamento não encontrado.'); return null; }
+  return agendamento;
+}
+
+// Fecha a comanda do atendimento (serviço + produtos, forma de pagamento,
+// desconto, comissão). Idempotente: repetir devolve a comanda já fechada.
+router.post('/:id/finalizar', autenticar, asyncHandler(async (req, res) => {
+  const agendamento = await agendamentoDoPainel(req, res);
+  if (!agendamento) return;
+  if (agendamento.status === 'cancelado') {
+    return respostaErro(res, 409, 'Agendamento cancelado não pode ser finalizado.');
+  }
+  const statusAnterior = agendamento.status;
+  let resultadoComanda;
+  try {
+    resultadoComanda = await fecharComanda(agendamento, {
+      formaPagamento: req.body?.formaPagamento,
+      desconto: req.body?.desconto,
+      produtos: req.body?.produtos
+    });
+  } catch (error) {
+    if (error.status) return respostaErro(res, error.status, error.message);
+    throw error;
+  }
+  if (agendamento.status !== 'finalizado') {
+    agendamento.status = 'finalizado';
+  }
+  const pontuar = agendamento.telefoneNormalizado && !agendamento.fidelidadeJaPontuada
+    && statusAnterior !== 'finalizado' && statusAnterior !== 'concluido';
+  if (pontuar) agendamento.fidelidadeJaPontuada = true;
+  await agendamento.save();
+  if (pontuar) {
+    const ClienteFidelidade = require('../models/ClienteFidelidade');
+    let cliente = await ClienteFidelidade.findOne({ telefoneNormalizado: agendamento.telefoneNormalizado });
+    if (!cliente) cliente = new ClienteFidelidade({ telefoneNormalizado: agendamento.telefoneNormalizado });
+    cliente.pontos = (cliente.pontos || 0) + 1;
+    cliente.ajustes = cliente.ajustes || [];
+    cliente.ajustes.push({ tipo: 'adicionar', pontos: 1, motivo: 'Agendamento finalizado', criadoPor: req.auth.role === 'admin' ? req.auth.userId || null : null });
+    await cliente.save();
+  }
+  await registrarAuditoria({
+    origem: 'painel', acao: 'comanda_fechada',
+    profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
+    usuarioId: req.auth.role === 'admin' ? req.auth.userId || null : null,
+    agendamentoId: agendamento._id,
+    detalhes: {
+      comandaId: String(resultadoComanda.comanda._id),
+      total: resultadoComanda.comanda.total,
+      formaPagamento: resultadoComanda.comanda.formaPagamento,
+      jaFechada: resultadoComanda.jaFechada
+    },
+    ip: req.ip || ''
+  });
+  const populado = await agendamento.populate('profissionalId', 'nome').populate('servicoId', 'nome preco duracaoMinutos');
+  res.json({
+    agendamento: serializarAgendamento(populado, populado.profissionalId, populado.servicoId),
+    comanda: serializarComanda(resultadoComanda.comanda)
+  });
+}));
+
+router.get('/:id/comanda', autenticar, asyncHandler(async (req, res) => {
+  const agendamento = await agendamentoDoPainel(req, res);
+  if (!agendamento) return;
+  const Venda = require('../models/Venda');
+  const comanda = await Venda.findOne({ agendamentoId: agendamento._id });
+  res.json({ comanda: serializarComanda(comanda) });
+}));
 
 router.post('/:id/confirmar', autenticar, asyncHandler(async (req, res) => {
   const id = sanitizarObjectId(req.params.id);
@@ -326,6 +532,7 @@ router.delete('/:id/sinal-pendente', autenticar, asyncHandler(async (req, res) =
   );
   if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado ou sinal já recebido.');
   await registrarEventoCancelamento(agendamento);
+  await gerarSugestoesHorarioLiberado(agendamento, { motivo: 'cancelamento' });
   await registrarAuditoria({
     origem: 'painel', acao: 'agendamento_cancelado',
     profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
@@ -346,6 +553,7 @@ router.delete('/:id', autenticar, asyncHandler(async (req, res) => {
   const agendamento = await Appointment.findOneAndDelete(filtro);
   if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado.');
   await registrarEventoCancelamento(agendamento);
+  await gerarSugestoesHorarioLiberado(agendamento, { motivo: 'cancelamento' });
   await registrarAuditoria({
     origem: 'painel', acao: 'agendamento_excluido',
     profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
@@ -380,14 +588,29 @@ router.put('/:id/status', autenticar, asyncHandler(async (req, res) => {
   if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado.');
   const statusAnterior = agendamento.status;
   agendamento.status = status;
-  const shouldAwardCommission = status === 'finalizado' && statusAnterior !== 'finalizado' && !agendamento.comissaoValor;
-  if (shouldAwardCommission) {
-    const Profissional = require('../models/Profissional');
-    const profissional = await Profissional.findById(agendamento.profissionalId);
-    const percentual = profissional?.comissaoPercentual ?? 50;
-    const valorFinal = agendamento.pagamento?.valorFinal ?? 0;
-    agendamento.comissaoValor = parseFloat((valorFinal * percentual / 100).toFixed(2));
-    agendamento.comissaoPercentual = percentual;
+  // Comanda amarrada ao atendimento: abre ao iniciar, fecha ao finalizar
+  // (idempotente — finalizar de novo não duplica nem rebaixa estoque).
+  let comandaFechada = null;
+  if (status === 'em_atendimento') {
+    await garantirComanda(agendamento);
+  }
+  if (status === 'finalizado' || status === 'concluido') {
+    try {
+      const resultado = await fecharComanda(agendamento, {
+        formaPagamento: req.body?.formaPagamento,
+        desconto: req.body?.desconto,
+        produtos: req.body?.produtos
+      });
+      comandaFechada = resultado.comanda;
+    } catch (error) {
+      agendamento.status = statusAnterior;
+      if (error.status) return respostaErro(res, error.status, error.message);
+      throw error;
+    }
+  }
+  if (status === 'cancelado' && statusAnterior !== 'cancelado') {
+    agendamento.canceladoEm = new Date();
+    agendamento.motivoCancelamento = String(req.body?.motivo || 'painel').slice(0, 300);
   }
   const isFinalized = status === 'finalizado' || status === 'concluido';
   const shouldAwardLoyalty = isFinalized && agendamento.telefoneNormalizado && !agendamento.fidelidadeJaPontuada && statusAnterior !== 'finalizado' && statusAnterior !== 'concluido';
@@ -401,8 +624,10 @@ router.put('/:id/status', autenticar, asyncHandler(async (req, res) => {
     resultado.comissaoValor = profissionalDoc.comissaoValor;
     resultado.comissaoPercentual = profissionalDoc.comissaoPercentual;
   }
+  if (comandaFechada) resultado.comanda = serializarComanda(comandaFechada);
   if (status === 'cancelado' && statusAnterior !== 'cancelado') {
     await registrarEventoCancelamento(agendamento);
+    await gerarSugestoesHorarioLiberado(agendamento, { motivo: 'cancelamento' });
   }
   if (status === 'confirmado' || status === 'cancelado') {
     await registrarAuditoria({
