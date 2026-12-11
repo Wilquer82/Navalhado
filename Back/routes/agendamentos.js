@@ -19,6 +19,18 @@ const {
   linksNotificacao,
   serializarAgendamento
 } = require('../services/agenda');
+const { criarRateLimit } = require('../middlewares/rateLimit');
+const {
+  registrarEventosNovoAgendamento,
+  registrarEventoCancelamento
+} = require('../services/eventosAgenda');
+const { registrarAuditoria } = require('../services/auditoria');
+
+const limiteAgendamentoPublico = criarRateLimit({
+  janelaMs: 15 * 60 * 1000,
+  max: 30,
+  mensagem: 'Muitos agendamentos solicitados. Aguarde alguns minutos e tente novamente.'
+});
 
 const router = express.Router();
 
@@ -40,7 +52,7 @@ function assinaturaPushValida(assinatura) {
   }
 }
 
-router.post('/', autenticarOpcional, asyncHandler(async (req, res) => {
+router.post('/', limiteAgendamentoPublico, autenticarOpcional, asyncHandler(async (req, res) => {
   const body = req.body || {};
   const profissionalId = sanitizarObjectId(body.profissionalId);
   const servicoId = sanitizarObjectId(body.servicoId);
@@ -107,8 +119,8 @@ router.post('/', autenticarOpcional, asyncHandler(async (req, res) => {
     ...(telefoneNormalizado ? { telefoneNormalizado } : {}),
     observacoes,
     pagamento,
-    status: 'agendado',
-    tokenConfirmacao: require('crypto').randomBytes(24).toString('hex')
+    status: 'agendado'
+    // Sem tokenConfirmacao: confirmação é ação autenticada do profissional/admin.
   });
   try {
     await agendamento.save();
@@ -116,31 +128,64 @@ router.post('/', autenticarOpcional, asyncHandler(async (req, res) => {
     if (error.code === 11000) return respostaErro(res, 409, 'Horário já reservado.');
     throw error;
   }
-  const { whatsappCliente, whatsappProfissional, linkConfirmacao } =
+  await registrarEventosNovoAgendamento(agendamento, { servico: vinculo.servico });
+  await registrarAuditoria({
+    origem: 'publico',
+    acao: 'agendamento_criado',
+    profissionalId: profissional._id,
+    agendamentoId: agendamento._id,
+    ip: req.ip || ''
+  });
+  const { whatsappCliente } =
     await linksNotificacao(agendamento, profissional, vinculo.servico);
   const dadosAgendamento = serializarAgendamento(agendamento, profissional, vinculo.servico);
   delete dadosAgendamento.telefoneNormalizado;
+  // P0: cliente anônimo NÃO recebe link/token de confirmação nem o
+  // WhatsApp do profissional com link de confirmação.
   res.status(201).json({
     ...dadosAgendamento,
     ...(usarSinalPix ? { chavePix: profissional.chavePix } : {}),
-    whatsappCliente,
-    whatsappProfissional,
-    linkConfirmacao
+    whatsappCliente
   });
 }));
 
-router.get('/confirmar/:token', autenticarOpcional, asyncHandler(async (req, res) => {
-  const token = String(req.params.token || '').trim();
-  if (!token || token.length < 16 || token.length > 128) {
-    return respostaErro(res, 400, 'Token inválido.');
+// Confirmação por link (GET com token) desativada: link vazava para o cliente
+// e pré-visualização de link podia confirmar sozinha. Use o POST autenticado.
+router.get('/confirmar/:token', (req, res) => {
+  res.status(410).json({
+    erro: 'Confirmação por link desativada. O profissional confirma pelo painel ou pelo Muse.'
+  });
+});
+
+router.post('/:id/confirmar', autenticar, asyncHandler(async (req, res) => {
+  const id = sanitizarObjectId(req.params.id);
+  if (!id) return respostaErro(res, 400, 'ID inválido.');
+  const filtro = { _id: id };
+  if (req.auth.role !== 'admin') {
+    if (!req.auth.profissionalId) return respostaErro(res, 403, 'Acesso negado.');
+    filtro.profissionalId = req.auth.profissionalId;
   }
-  const agendamento = await Appointment.findOneAndUpdate(
-    { tokenConfirmacao: token, status: { $in: ['pendente', 'agendado'] } },
-    { status: 'confirmado' },
-    { new: true }
-  ).populate('profissionalId', 'nome').populate('servicoId', 'nome preco duracaoMinutos');
-  if (!agendamento) return respostaErro(res, 404, 'Link inválido ou agendamento já confirmado.');
-  res.json({ mensagem: 'Agendamento confirmado com sucesso.' });
+  const agendamento = await Appointment.findOne(filtro);
+  if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado.');
+  if (agendamento.status === 'cancelado') {
+    return respostaErro(res, 409, 'Agendamento cancelado não pode ser confirmado.');
+  }
+  if (agendamento.status !== 'confirmado') {
+    agendamento.status = 'confirmado';
+    await agendamento.save();
+  }
+  await registrarAuditoria({
+    origem: 'painel',
+    acao: 'agendamento_confirmado',
+    profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
+    usuarioId: req.auth.role === 'admin' ? req.auth.userId || null : null,
+    agendamentoId: agendamento._id,
+    ip: req.ip || ''
+  });
+  res.json({
+    mensagem: 'Agendamento confirmado com sucesso.',
+    agendamento: serializarAgendamento(agendamento)
+  });
 }));
 
 router.get('/historico', autenticar, asyncHandler(async (req, res) => {
@@ -280,6 +325,13 @@ router.delete('/:id/sinal-pendente', autenticar, asyncHandler(async (req, res) =
     { new: true }
   );
   if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado ou sinal já recebido.');
+  await registrarEventoCancelamento(agendamento);
+  await registrarAuditoria({
+    origem: 'painel', acao: 'agendamento_cancelado',
+    profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
+    usuarioId: req.auth.role === 'admin' ? req.auth.userId || null : null,
+    agendamentoId: agendamento._id, detalhes: { motivo: 'sinal_pix_pendente' }, ip: req.ip || ''
+  });
   res.json({ mensagem: 'Agendamento sem sinal recebido excluído.' });
 }));
 
@@ -293,6 +345,13 @@ router.delete('/:id', autenticar, asyncHandler(async (req, res) => {
   }
   const agendamento = await Appointment.findOneAndDelete(filtro);
   if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado.');
+  await registrarEventoCancelamento(agendamento);
+  await registrarAuditoria({
+    origem: 'painel', acao: 'agendamento_excluido',
+    profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
+    usuarioId: req.auth.role === 'admin' ? req.auth.userId || null : null,
+    agendamentoId: agendamento._id, ip: req.ip || ''
+  });
   res.json({ mensagem: 'Agendamento excluído.', agendamento: serializarAgendamento(agendamento) });
 }));
 
@@ -342,12 +401,26 @@ router.put('/:id/status', autenticar, asyncHandler(async (req, res) => {
     resultado.comissaoValor = profissionalDoc.comissaoValor;
     resultado.comissaoPercentual = profissionalDoc.comissaoPercentual;
   }
+  if (status === 'cancelado' && statusAnterior !== 'cancelado') {
+    await registrarEventoCancelamento(agendamento);
+  }
+  if (status === 'confirmado' || status === 'cancelado') {
+    await registrarAuditoria({
+      origem: 'painel',
+      acao: status === 'confirmado' ? 'agendamento_confirmado' : 'agendamento_cancelado',
+      profissionalId: agendamento.profissionalId?._id || agendamento.profissionalId,
+      usuarioId: req.auth.role === 'admin' ? req.auth.userId || null : null,
+      agendamentoId: agendamento._id,
+      detalhes: { statusAnterior, status },
+      ip: req.ip || ''
+    });
+  }
   if (shouldAwardLoyalty && agendamento.telefoneNormalizado) {
     const ClienteFidelidade = require('../models/ClienteFidelidade');
     let cliente = await ClienteFidelidade.findOne({ telefoneNormalizado: agendamento.telefoneNormalizado });
     if (!cliente) cliente = new ClienteFidelidade({ telefoneNormalizado: agendamento.telefoneNormalizado });
     cliente.pontos += 1;
-    cliente.ajustes.push({ tipo: 'adicionar', pontos: 1, motivo: 'Agendamento finalizado', criadoPor: null });
+    cliente.ajustes.push({ tipo: 'adicionar', pontos: 1, motivo: 'Agendamento finalizado', criadoPor: req.auth.role === 'admin' ? req.auth.userId || null : null });
     await cliente.save();
     resultado.fidelidadePontos = cliente.pontos;
   }

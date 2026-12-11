@@ -5,7 +5,8 @@ const ajusteSchema = new mongoose.Schema({
   pontos: { type: Number, required: true },
   motivo: { type: String, required: true },
   criadoEm: { type: Date, default: Date.now },
-  criadoPor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+  // Opcional: ajuste automático do sistema (ex.: finalizar agendamento) não tem autor humano.
+  criadoPor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
 });
 
 const clienteFidelidadeSchema = new mongoose.Schema({

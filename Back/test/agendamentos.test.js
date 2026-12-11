@@ -1,3 +1,5 @@
+process.env.NODE_ENV = process.env.NODE_ENV || 'test';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'segredo-explicito-de-teste-navalhado';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
@@ -8,6 +10,8 @@ const Bloqueio = require('../models/Bloqueio');
 const ConfiguracaoGeral = require('../models/ConfiguracaoGeral');
 const Profissional = require('../models/Profissional');
 const Servico = require('../models/Servico');
+const EventoAgenda = require('../models/EventoAgenda');
+const AuditoriaAcesso = require('../models/AuditoriaAcesso');
 const { JWT_SECRET } = require('../middlewares/auth');
 const router = require('../routes/agendamentos');
 
@@ -94,7 +98,10 @@ test('public appointment creation does not expose WhatsApp confirmation or remin
     bloqueioFind: Bloqueio.find,
     configuracaoFindOne: ConfiguracaoGeral.findOne,
     profissionalFindOne: Profissional.findOne,
-    servicoFindOne: Servico.findOne
+    servicoFindOne: Servico.findOne,
+    eventoFindOne: EventoAgenda.findOne,
+    eventoSave: EventoAgenda.prototype.save,
+    auditoriaSave: AuditoriaAcesso.prototype.save
   };
   const savedAppointments = [];
   t.after(() => {
@@ -104,7 +111,14 @@ test('public appointment creation does not expose WhatsApp confirmation or remin
     ConfiguracaoGeral.findOne = originals.configuracaoFindOne;
     Profissional.findOne = originals.profissionalFindOne;
     Servico.findOne = originals.servicoFindOne;
+    EventoAgenda.findOne = originals.eventoFindOne;
+    EventoAgenda.prototype.save = originals.eventoSave;
+    AuditoriaAcesso.prototype.save = originals.auditoriaSave;
   });
+  const eventosCriados = [];
+  EventoAgenda.findOne = async () => null;
+  EventoAgenda.prototype.save = async function save() { eventosCriados.push(this); return this; };
+  AuditoriaAcesso.prototype.save = async function save() { return this; };
 
   const profissional = {
     _id: profissionalId,
@@ -143,7 +157,7 @@ test('public appointment creation does not expose WhatsApp confirmation or remin
     body: JSON.stringify({
       profissionalId: String(profissionalId),
       servicoId: String(agendamento.servicoId._id),
-      data: '2026-11-12',
+      data: '2027-01-14',
       horarioInicio: '14:30',
       nomeCliente: 'Ana Cliente',
       telefoneCliente: '11999998888',
@@ -156,8 +170,10 @@ test('public appointment creation does not expose WhatsApp confirmation or remin
   assert.equal(Object.hasOwn(resultado, 'whatsappConfirmacao'), false);
   assert.equal(Object.hasOwn(resultado, 'whatsappLembrete'), false);
   assert.ok(resultado.whatsappCliente);
-  assert.ok(resultado.whatsappProfissional);
-  assert.ok(resultado.linkConfirmacao);
+  // P0: cliente anonimo nao recebe link/token de confirmacao nem WhatsApp do profissional
+  assert.equal(Object.hasOwn(resultado, 'whatsappProfissional'), false);
+  assert.equal(Object.hasOwn(resultado, 'linkConfirmacao'), false);
+  assert.equal(Object.hasOwn(resultado, 'tokenConfirmacao'), false);
   assert.equal(resultado.observacoes, 'Cliente prefere corte curto.');
   assert.equal(savedAppointments[0].observacoes, 'Cliente prefere corte curto.');
   assert.equal(savedAppointments[0].telefoneNormalizado, '5511999998888');

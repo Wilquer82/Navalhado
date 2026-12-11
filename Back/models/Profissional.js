@@ -25,7 +25,8 @@ const profissionalSchema = new mongoose.Schema({
   folgas: { type: [Date], default: [] },
   usuario: {
     email: { type: String, lowercase: true, trim: true },
-    senhaHash: { type: String }
+    senhaHash: { type: String },
+    precisaAlterarSenha: { type: Boolean, default: false }
   },
   ativo: { type: Boolean, default: true }
 }, { timestamps: true });

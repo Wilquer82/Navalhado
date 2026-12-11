@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "NODE_ENV=test JWT_SECRET=segredo-explicito-de-teste-navalhado node --test test/*.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

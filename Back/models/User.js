@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const userSchema = new mongoose.Schema({
   usuario: { type: String, trim: true },
   email: { type: String, lowercase: true, trim: true },
+  // Campo legado: guarda o HASH bcrypt da senha, nunca a senha em claro.
   senha: { type: String, required: true },
   senhaHash: { type: String },
   precisaAlterarSenha: { type: Boolean, default: false },

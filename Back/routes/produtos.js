@@ -1,6 +1,6 @@
 const express = require('express');
 const Produto = require('../models/Produto');
-const { autenticar, asyncHandler } = require('../middlewares/auth');
+const { autenticar, exigirAdmin, asyncHandler } = require('../middlewares/auth');
 const { validarNome, validarPreco, sanitizarObjectId } = require('../services/validacoes');
 
 const router = express.Router();
@@ -24,7 +24,7 @@ router.get('/', autenticar, asyncHandler(async (req, res) => {
   res.json(produtos.map(serializar));
 }));
 
-router.post('/', autenticar, asyncHandler(async (req, res) => {
+router.post('/', autenticar, exigirAdmin, asyncHandler(async (req, res) => {
   const { nome, descricao, preco, estoque, controlarEstoque, ativo } = req.body || {};
   if (!validarNome(nome)) return respostaErro(res, 400, 'Nome deve ter pelo menos 3 caracteres.');
   if (!validarPreco(preco)) return respostaErro(res, 400, 'Preço inválido.');
@@ -40,7 +40,7 @@ router.post('/', autenticar, asyncHandler(async (req, res) => {
   res.status(201).json(serializar(produto));
 }));
 
-router.put('/:id', autenticar, asyncHandler(async (req, res) => {
+router.put('/:id', autenticar, exigirAdmin, asyncHandler(async (req, res) => {
   const id = sanitizarObjectId(req.params.id);
   if (!id) return respostaErro(res, 400, 'ID inválido.');
   const produto = await Produto.findById(id);
@@ -62,7 +62,7 @@ router.put('/:id', autenticar, asyncHandler(async (req, res) => {
   res.json(serializar(produto));
 }));
 
-router.delete('/:id', autenticar, asyncHandler(async (req, res) => {
+router.delete('/:id', autenticar, exigirAdmin, asyncHandler(async (req, res) => {
   const id = sanitizarObjectId(req.params.id);
   if (!id) return respostaErro(res, 400, 'ID inválido.');
   const produto = await Produto.findByIdAndUpdate(id, { ativo: false }, { new: true });

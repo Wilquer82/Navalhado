@@ -3,6 +3,8 @@ const { autenticar, asyncHandler } = require('../middlewares/auth');
 const ClienteFidelidade = require('../models/ClienteFidelidade');
 const Appointment = require('../models/Appointment');
 const { normalizarTelefoneBrasileiro } = require('../services/validacoes');
+const { criarRateLimit } = require('../middlewares/rateLimit');
+const limiteFidelidadePublica = criarRateLimit({ janelaMs: 15 * 60 * 1000, max: 60 });
 
 const router = express.Router();
 const respostaErro = (res, status, mensagem) => res.status(status).json({ erro: mensagem });
@@ -15,7 +17,7 @@ router.get('/', autenticar, asyncHandler(async (req, res) => {
   res.json(clientes);
 }));
 
-router.get('/:telefone', asyncHandler(async (req, res) => {
+router.get('/:telefone', limiteFidelidadePublica, asyncHandler(async (req, res) => {
   const telefone = req.params.telefone;
   const telefoneNormalizado = normalizarTelefoneBrasileiro(telefone);
   if (!telefoneNormalizado) return respostaErro(res, 400, 'Telefone inválido.');
