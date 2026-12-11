@@ -5,6 +5,9 @@ const listaEsperaSchema = new mongoose.Schema({
   telefoneNormalizado: { type: String, required: true },
   servicoId: { type: mongoose.Schema.Types.ObjectId, ref: 'Servico', required: true },
   profissionalId: { type: mongoose.Schema.Types.ObjectId, ref: 'Profissional' },
+  dataPreferida: { type: String, default: '' }, // YYYY-MM-DD (opcional)
+  horarioInicioPreferido: { type: String, default: '' },
+  horarioFimPreferido: { type: String, default: '' },
   status: { type: String, enum: ['pendente', 'notificado', 'confirmado', 'cancelado'], default: 'pendente' },
   motivo: { type: String },
   notificadoEm: { type: Date },

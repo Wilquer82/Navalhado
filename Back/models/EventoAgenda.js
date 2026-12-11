@@ -5,7 +5,7 @@ const eventoAgendaSchema = new mongoose.Schema({
   agendamentoId: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', required: true },
   tipo: {
     type: String,
-    enum: ['novo_agendamento', 'cancelado', 'remarcado', 'lembrete_15min'],
+    enum: ['novo_agendamento', 'cancelado', 'remarcado', 'lembrete_15min', 'horario_liberado'],
     required: true
   },
   // Chave única de deduplicação: agendamento + tipo + início do atendimento.

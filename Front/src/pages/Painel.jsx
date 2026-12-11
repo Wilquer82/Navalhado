@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AbaProdutos, AbaVendas } from './ProdutosVendas';
+import { AbaGestao, ModalComanda } from './Gestao';
 import CampoData from '../components/CampoData';
 
 const API = import.meta.env.VITE_API || 'https://navalhadoback-v81k.onrender.com/api';
@@ -109,6 +110,8 @@ export default function Painel() {
   const historicosRequisicoes = useRef(new Map());
   const historicosConsumidores = useRef(new Map());
   const [statusEmAtualizacao, setStatusEmAtualizacao] = useState('');
+  const [comandaAgendamento, setComandaAgendamento] = useState(null);
+  const [fechamentoDia, setFechamentoDia] = useState(null);
   const [whatsappEmRegistro, setWhatsappEmRegistro] = useState('');
   const [erroAgendamentos, setErroAgendamentos] = useState('');
   const [formManual, setFormManual] = useState({
@@ -300,6 +303,9 @@ export default function Painel() {
         try {
           const dados = await apiFetch(`${API}/profissional/balanco?mes=${encodeURIComponent(mesBalanco)}`);
           setBalanco(dados);
+          try {
+            setFechamentoDia(await apiFetch(`${API}/vendas/fechamento-dia?data=${encodeURIComponent(dataLocalISO(new Date()))}`));
+          } catch (e) { setFechamentoDia(null); }
         } catch (e) { setBalanco(null); if (e.message) setMsg(e.message); }
         finally { setCarregandoBalanco(false); }
       })();
@@ -592,6 +598,9 @@ export default function Painel() {
         <button style={estiloAba(aba === 'profissionais')} onClick={() => setAba('profissionais')}>Equipe</button>
         <button style={estiloAba(aba === 'servicos')} onClick={() => setAba('servicos')}>Serviços</button>
         <button style={estiloAba(aba === 'bloqueios')} onClick={() => setAba('bloqueios')}>Bloqueios</button>
+        {isAdmin && (
+          <button style={estiloAba(aba === 'gestao')} onClick={() => setAba('gestao')}>Gestão</button>
+        )}
       </div>
 
       {msg && <div style={{ padding: 12, margin: 12, background: '#d1e7dd', color: '#1b5e20', borderRadius: 8, textAlign: 'center' }}>{msg}</div>}
@@ -814,8 +823,8 @@ export default function Painel() {
                         </button>
                       )}
                       {a.status === 'em_atendimento' && (
-                        <button className="appointment-primary-button" onClick={() => atualizarStatusAgendamento(a, 'finalizado')} disabled={statusEmAtualizacao === a._id}>
-                          {statusEmAtualizacao === a._id ? 'Atualizando...' : 'Finalizar'}
+                        <button className="appointment-primary-button" onClick={() => setComandaAgendamento(a)} disabled={statusEmAtualizacao === a._id}>
+                          Finalizar (comanda)
                         </button>
                       )}
                       {['agendado', 'pendente', 'confirmado'].includes(a.status) && (
@@ -901,6 +910,24 @@ export default function Painel() {
         <div style={{ padding: 12 }}>
           <input type="month" value={mesBalanco} onChange={e => setMesBalanco(e.target.value)}
             style={{ width: '100%', padding: 12, borderRadius: 8, border: '1px solid #ddd', marginBottom: 16 }} />
+          {fechamentoDia && (
+            <div style={{ background: '#fff8e1', borderRadius: 12, padding: 14, marginBottom: 16 }}>
+              <div style={{ fontSize: 12, color: '#8d6e00' }}>
+                Fechamento de hoje ({fechamentoDia.data}) — {fechamentoDia.quantidade} comanda(s)/venda(s)
+              </div>
+              <div style={{ fontSize: 20, fontWeight: 700 }}>{formatarMoeda(fechamentoDia.total)}</div>
+              <div style={{ fontSize: 13, color: '#555' }}>
+                {Object.entries(fechamentoDia.porFormaPagamento || {}).map(([forma, linha]) => (
+                  <div key={forma}>{forma}: {formatarMoeda(linha.total)} ({linha.quantidade})</div>
+                ))}
+                {(fechamentoDia.porProfissional || []).map(p => (
+                  <div key={p.profissionalId}>
+                    {p.nome || 'Profissional'}: {formatarMoeda(p.total)} · comissão {formatarMoeda(p.comissao)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {carregandoBalanco && <p style={{ textAlign: 'center', color: '#888' }}>Carregando...</p>}
           {!carregandoBalanco && balanco && (
             <>
@@ -947,6 +974,26 @@ export default function Painel() {
             </>
           )}
         </div>
+      )}
+
+      {aba === 'gestao' && isAdmin && (
+        <AbaGestao apiFetch={apiFetch} API={API} token={token} formatarMoeda={formatarMoeda} setMsg={setMsg} />
+      )}
+
+      {comandaAgendamento && (
+        <ModalComanda
+          agendamento={comandaAgendamento}
+          apiFetch={apiFetch}
+          API={API}
+          formatarMoeda={formatarMoeda}
+          onFechar={() => setComandaAgendamento(null)}
+          onConcluido={dados => {
+            setAgendamentos(lista => lista.map(item =>
+              item._id === dados.agendamento._id ? { ...item, ...dados.agendamento } : item));
+            setComandaAgendamento(null);
+            setMsg(`Comanda fechada: ${formatarMoeda(dados.comanda.total)} (${dados.comanda.formaPagamento}). Comissão: ${formatarMoeda(dados.comanda.comissaoValor)}.`);
+          }}
+        />
       )}
 
       {aba === 'profissionais' && (
