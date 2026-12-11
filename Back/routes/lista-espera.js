@@ -4,11 +4,13 @@ const ListaEspera = require('../models/ListaEspera');
 const Servico = require('../models/Servico');
 const Profissional = require('../models/Profissional');
 const { normalizarTelefoneBrasileiro, sanitizarObjectId } = require('../services/validacoes');
+const { criarRateLimit } = require('../middlewares/rateLimit');
+const limiteListaEspera = criarRateLimit({ janelaMs: 15 * 60 * 1000, max: 20 });
 
 const router = express.Router();
 const respostaErro = (res, status, mensagem) => res.status(status).json({ erro: mensagem });
 
-router.post('/', asyncHandler(async (req, res) => {
+router.post('/', limiteListaEspera, asyncHandler(async (req, res) => {
   const { nome, telefone, servicoId, profissionalId } = req.body;
   if (!nome || !telefone || !servicoId) {
     return respostaErro(res, 400, 'Campos obrigatórios faltando.');

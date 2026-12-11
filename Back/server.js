@@ -1,7 +1,5 @@
 require('dotenv').config();
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
-const crypto = require('crypto');
 const { app, PORT } = require('./app');
 
 // Models
@@ -11,6 +9,7 @@ const ConfiguracaoGeral = require('./models/ConfiguracaoGeral');
 const User = require('./models/User');
 const Appointment = require('./models/Appointment');
 const { iniciarAgendadorLembretes } = require('./services/lembretes');
+const { senhaValida, gerarHashSenha } = require('./services/senhas');
 
 const TIME_ZONE = 'America/Sao_Paulo';
 const diasSemana = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];
@@ -24,7 +23,6 @@ const configPadrao = {
   sabado: { inicio: '08:00', fim: '14:00' }
 };
 
-const respostaErro = (res, status, mensagem) => res.status(status).json({ erro: mensagem });
 const minutos = horario => {
   const [hora, minuto] = horario.split(':').map(Number);
   return hora * 60 + minuto;
@@ -93,40 +91,6 @@ async function obterConfiguracao() {
   return config;
 }
 
-function horarioDoProfissional(profissional, data, config) {
-  const nomeDia = diasSemana[diaSemana(data)];
-  return profissional.horarioTrabalho?.[nomeDia] || config.horarioFuncionamento?.[nomeDia] || configPadrao[nomeDia];
-}
-
-function folga(profissional, data) {
-  const chave = dataBanco(data).toISOString().slice(0, 10);
-  return (profissional.folgas || []).some(item => item.toISOString().slice(0, 10) === chave);
-}
-
-async function servicoDoProfissional(profissional, servicoId) {
-  const vinculo = profissional.servicos.find(item => String(item.servicoId) === String(servicoId));
-  if (!vinculo) return null;
-  const servico = await Servico.findOne({ _id: servicoId, ativo: true });
-  return servico ? { servico, vinculo } : null;
-}
-
-function linkWhatsApp(numero, mensagem) {
-  const telefone = String(numero || '').replace(/\D/g, '');
-  return telefone ? `https://wa.me/55${telefone}?text=${encodeURIComponent(mensagem)}` : null;
-}
-
-async function linksNotificacao(agendamento, profissional, servico) {
-  const data = dataFormatada(agendamento.data);
-  const cliente = `Olá! Agendamento solicitado: ${profissional.nome} — ${servico.nome} — ${data} às ${agendamento.horarioInicio}. Aguarde confirmação.`;
-  const confirmar = `${process.env.PUBLIC_API_URL || `http://localhost:${PORT}`}/api/agendamentos/confirmar/${agendamento.tokenConfirmacao}`;
-  const profissionalMensagem = `NOVO AGENDAMENTO: ${agendamento.nomeCliente} — ${servico.nome} — ${data} às ${agendamento.horarioInicio}. Para confirmar: ${confirmar}`;
-  return {
-    whatsappCliente: linkWhatsApp(agendamento.telefoneCliente, cliente),
-    whatsappProfissional: linkWhatsApp(profissional.telefone, profissionalMensagem),
-    linkConfirmacao: confirmar
-  };
-}
-
 async function garantirDadosIniciais() {
   let servicosPadrao = await Servico.find({ ativo: true });
   if (servicosPadrao.length === 0) {
@@ -135,17 +99,40 @@ async function garantirDadosIniciais() {
       { nome: 'Barba', preco: 35, duracaoMinutos: 30 },
       { nome: 'Corte + Barba', preco: 75, duracaoMinutos: 60 }
     ]);
-    console.log('Serviços padrão criados.');
+    console.log('Serviços padrão criados (banco vazio). Ajuste preços/durações no painel.');
   }
-  const adminExistente = await User.findOne({ $or: [{ usuario: 'admin' }, { email: 'admin@navalhado.com' }] });
-  if (!adminExistente) {
-    await User.create({
-      usuario: 'admin',
-      email: 'admin@navalhado.com',
-      senha: await bcrypt.hash('1234', 10)
-    });
-    console.log('Usuário admin padrão criado.');
+
+  // Admin: NUNCA com senha padrão conhecida. Só via ADMIN_EMAIL/ADMIN_PASSWORD
+  // (senha forte, mínimo 8) e somente se ainda não existir; boot não redefine
+  // senha de admin existente. Primeiro login força a troca.
+  const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD || '';
+  if (adminEmail || adminPassword) {
+    if (!adminEmail || !senhaValida(adminPassword)) {
+      console.warn('⚠️ ADMIN_EMAIL/ADMIN_PASSWORD inválidos (senha mínima de 8 caracteres). Admin não criado.');
+    } else {
+      const adminExistente = await User.findOne({
+        $or: [{ email: adminEmail }, { usuario: 'admin' }]
+      });
+      if (!adminExistente) {
+        const hash = await gerarHashSenha(adminPassword);
+        await User.create({
+          usuario: 'admin',
+          email: adminEmail,
+          senha: hash,
+          senhaHash: hash,
+          precisaAlterarSenha: true
+        });
+        console.log('Usuário admin criado a partir das variáveis de ambiente. Troque a senha no primeiro login e remova ADMIN_PASSWORD do ambiente.');
+      }
+    }
+  } else {
+    const algumAdmin = await User.findOne({ usuario: 'admin' });
+    if (!algumAdmin) {
+      console.warn('⚠️ Nenhum admin encontrado e ADMIN_EMAIL/ADMIN_PASSWORD não definidos. Defina as variáveis ou rode Back/scripts/criar-ou-redefinir-admin.js.');
+    }
   }
+
   const profissionaisPadrao = ['Victor Gabriel', 'Paulo Vitor', 'Denis'];
   for (const nome of profissionaisPadrao) {
     const profissionalExiste = await Profissional.findOne({ nome, ativo: true });
@@ -161,27 +148,54 @@ async function garantirDadosIniciais() {
           duracaoMinutos: servico.duracaoMinutos
         }))
       });
-      console.log(`Profissional padrão criado: ${nome}`);
+      console.log(`Profissional padrão criado (sem login): ${nome}`);
     }
   }
-  if (process.env.PROFISSIONAL_EMAIL && process.env.PROFISSIONAL_PASSWORD) {
-    const existe = await Profissional.findOne({ 'usuario.email': process.env.PROFISSIONAL_EMAIL.toLowerCase() });
-    if (!existe) {
-      await Profissional.create({
-        nome: process.env.PROFISSIONAL_NOME || 'Profissional Navalhado',
-        telefone: process.env.PROFISSIONAL_TELEFONE || '',
-        usuario: {
-          email: process.env.PROFISSIONAL_EMAIL.toLowerCase(),
-          senhaHash: await bcrypt.hash(process.env.PROFISSIONAL_PASSWORD, 10)
-        },
-        horarioTrabalho: configPadrao,
-        servicos: servicosPadrao.map(servico => ({
-          servicoId: servico._id,
-          preco: servico.preco,
-          duracaoMinutos: servico.duracaoMinutos
-        }))
-      });
-      console.log('Usuário profissional inicial criado.');
+
+  // Login inicial de UM profissional via env (senha forte, troca no 1º login).
+  // Se já existe profissional com o nome informado e sem login, vincula a ele
+  // em vez de duplicar. Nunca sobrescreve login/senha existentes no boot.
+  const profissionalEmail = String(process.env.PROFISSIONAL_EMAIL || '').trim().toLowerCase();
+  const profissionalPassword = process.env.PROFISSIONAL_PASSWORD || '';
+  if (profissionalEmail || profissionalPassword) {
+    if (!profissionalEmail || !senhaValida(profissionalPassword)) {
+      console.warn('⚠️ PROFISSIONAL_EMAIL/PROFISSIONAL_PASSWORD inválidos (senha mínima de 8 caracteres). Login não criado.');
+    } else {
+      const comEmail = await Profissional.findOne({ 'usuario.email': profissionalEmail });
+      if (!comEmail) {
+        const nome = process.env.PROFISSIONAL_NOME || 'Profissional Navalhado';
+        const existenteSemLogin = await Profissional.findOne({
+          nome,
+          ativo: true,
+          $or: [{ 'usuario.email': { $exists: false } }, { 'usuario.email': null }, { 'usuario.email': '' }]
+        });
+        const usuario = {
+          email: profissionalEmail,
+          senhaHash: await gerarHashSenha(profissionalPassword),
+          precisaAlterarSenha: true
+        };
+        if (existenteSemLogin) {
+          existenteSemLogin.usuario = usuario;
+          if (process.env.PROFISSIONAL_TELEFONE && !existenteSemLogin.telefone) {
+            existenteSemLogin.telefone = process.env.PROFISSIONAL_TELEFONE;
+          }
+          await existenteSemLogin.save();
+          console.log(`Login inicial vinculado ao profissional existente: ${nome}`);
+        } else {
+          await Profissional.create({
+            nome,
+            telefone: process.env.PROFISSIONAL_TELEFONE || '',
+            usuario,
+            horarioTrabalho: configPadrao,
+            servicos: servicosPadrao.map(servico => ({
+              servicoId: servico._id,
+              preco: servico.preco,
+              duracaoMinutos: servico.duracaoMinutos
+            }))
+          });
+          console.log('Usuário profissional inicial criado a partir das variáveis de ambiente.');
+        }
+      }
     }
   }
 }
@@ -191,6 +205,9 @@ async function iniciar() {
   const MONGODB_URI = process.env.MONGO_URI || process.env.MONGODB_URI;
   
   if (!MONGODB_URI) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Defina MONGO_URI ou MONGODB_URI nas variáveis de ambiente.');
+    }
     console.warn('⚠️ ERRO: Defina MONGO_URI ou MONGODB_URI nas variáveis de ambiente!');
   } else {
     await mongoose.connect(MONGODB_URI);

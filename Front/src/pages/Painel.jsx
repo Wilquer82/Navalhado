@@ -545,8 +545,8 @@ export default function Painel() {
   const salvarAcesso = async e => {
     e.preventDefault();
     if (!formAcesso.profissionalId) { alert('Selecione o profissional'); return; }
-    if (!formAcesso.email || formAcesso.senha.length < 4) {
-      alert('Informe e-mail válido e senha com pelo menos 4 caracteres');
+    if (!formAcesso.email || formAcesso.senha.length < 8) {
+      alert('Informe e-mail válido e senha temporária com pelo menos 8 caracteres (o profissional troca no primeiro login)');
       return;
     }
     try {

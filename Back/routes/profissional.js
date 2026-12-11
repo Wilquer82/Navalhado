@@ -4,6 +4,8 @@ const Profissional = require('../models/Profissional');
 const Venda = require('../models/Venda');
 const { autenticar, asyncHandler } = require('../middlewares/auth');
 const { dataValida, formatarDataAPI } = require('../services/validacoes');
+const AssinaturaPushProfissional = require('../models/AssinaturaPushProfissional');
+const { assinaturaPushValida } = require('./muse');
 
 const router = express.Router();
 
@@ -214,6 +216,52 @@ router.get('/agenda/exportar', autenticar, asyncHandler(async (req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename=agenda-${req.query.mes}.csv`);
   res.send(`\uFEFF${linhas.join('\n')}`);
+}));
+
+// Registra assinatura push PWA do profissional logado (avisos de novo
+// agendamento e lembrete de 15 min). Vários aparelhos por profissional.
+router.post('/push-assinatura', autenticar, asyncHandler(async (req, res) => {
+  if (req.auth.role !== 'profissional' || !req.auth.profissionalId) {
+    return respostaErro(res, 403, 'Apenas profissionais registram assinatura push própria.');
+  }
+  const assinatura = req.body?.assinatura || req.body;
+  if (!assinaturaPushValida(assinatura)) {
+    return respostaErro(res, 400, 'Assinatura de notificações inválida.');
+  }
+  let registro = await AssinaturaPushProfissional.findOne({ endpoint: assinatura.endpoint });
+  if (registro) {
+    registro.profissionalId = req.auth.profissionalId;
+    registro.keys = assinatura.keys;
+    registro.ativo = true;
+    registro.userAgent = String(req.headers['user-agent'] || '').slice(0, 300);
+    await registro.save();
+  } else {
+    registro = new AssinaturaPushProfissional({
+      profissionalId: req.auth.profissionalId,
+      endpoint: assinatura.endpoint,
+      keys: assinatura.keys,
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 300),
+      ativo: true
+    });
+    await registro.save();
+  }
+  res.status(201).json({ mensagem: 'Assinatura push registrada.', _id: registro._id });
+}));
+
+router.delete('/push-assinatura', autenticar, asyncHandler(async (req, res) => {
+  if (req.auth.role !== 'profissional' || !req.auth.profissionalId) {
+    return respostaErro(res, 403, 'Acesso negado.');
+  }
+  const endpoint = String(req.body?.endpoint || '');
+  if (!endpoint) return respostaErro(res, 400, 'Informe o endpoint da assinatura.');
+  const registro = await AssinaturaPushProfissional.findOne({
+    endpoint,
+    profissionalId: req.auth.profissionalId
+  });
+  if (!registro) return respostaErro(res, 404, 'Assinatura não encontrada.');
+  registro.ativo = false;
+  await registro.save();
+  res.json({ mensagem: 'Assinatura push removida.' });
 }));
 
 module.exports = router;

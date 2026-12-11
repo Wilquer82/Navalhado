@@ -1,5 +1,4 @@
 const express = require('express');
-const bcrypt = require('bcryptjs');
 const Profissional = require('../models/Profissional');
 const Servico = require('../models/Servico');
 const { autenticar, autenticarOpcional, exigirAdmin, asyncHandler } = require('../middlewares/auth');
@@ -10,6 +9,7 @@ const {
   sanitizarObjectId
 } = require('../services/validacoes');
 const { horariosDisponiveis, obterConfiguracao } = require('../services/agenda');
+const { senhaValida, erroSenhaInvalida, gerarHashSenha } = require('../services/senhas');
 
 const router = express.Router();
 
@@ -192,7 +192,7 @@ router.put('/:id/acesso', autenticar, exigirAdmin, asyncHandler(async (req, res)
   const senha = String(req.body.senha || '');
 
   if (!emailValido(email)) return respostaErro(res, 400, 'E-mail inválido.');
-  if (senha.length < 4) return respostaErro(res, 400, 'Senha deve ter pelo menos 4 caracteres.');
+  if (!senhaValida(senha)) return respostaErro(res, 400, erroSenhaInvalida());
 
   const outro = await Profissional.findOne({
     'usuario.email': email,
@@ -207,7 +207,9 @@ router.put('/:id/acesso', autenticar, exigirAdmin, asyncHandler(async (req, res)
 
   profissional.usuario = profissional.usuario || {};
   profissional.usuario.email = email;
-  profissional.usuario.senhaHash = await bcrypt.hash(senha, 10);
+  profissional.usuario.senhaHash = await gerarHashSenha(senha);
+  // Senha definida pelo admin é temporária: profissional troca no primeiro login.
+  profissional.usuario.precisaAlterarSenha = true;
   await profissional.save();
 
   res.json({
@@ -224,7 +226,7 @@ router.delete('/:id/acesso', autenticar, exigirAdmin, asyncHandler(async (req, r
   const profissional = await Profissional.findById(id);
   if (!profissional) return respostaErro(res, 404, 'Profissional não encontrado.');
 
-  profissional.usuario = { email: undefined, senhaHash: undefined };
+  profissional.usuario = { email: undefined, senhaHash: undefined, precisaAlterarSenha: false };
   profissional.markModified('usuario');
   await profissional.save();
 

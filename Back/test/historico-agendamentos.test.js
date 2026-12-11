@@ -1,3 +1,5 @@
+process.env.NODE_ENV = process.env.NODE_ENV || 'test';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'segredo-explicito-de-teste-navalhado';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
@@ -52,7 +54,9 @@ test('WhatsApp message text does not include the stored normalized telephone fie
     nome: 'Corte Classico'
   });
 
-  for (const link of [links.whatsappCliente, links.whatsappConfirmacao, links.whatsappLembrete, links.whatsappProfissional]) {
+  assert.equal(links.whatsappProfissional, undefined);
+  assert.equal(links.linkConfirmacao, undefined);
+  for (const link of [links.whatsappCliente, links.whatsappConfirmacao, links.whatsappLembrete]) {
     const texto = new URL(link).searchParams.get('text');
     assert.doesNotMatch(texto, /5511999998888/);
   }

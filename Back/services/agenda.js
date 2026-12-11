@@ -86,14 +86,12 @@ async function linksNotificacao(agendamento, profissional, servico) {
   const cliente = `Olá! Sua solicitação de agendamento no ${nomeSalao} foi recebida: ${servico.nome} com ${profissional.nome}, em ${data} às ${agendamento.horarioInicio}. Aguarde confirmação.`;
   const confirmacao = `Olá, ${agendamento.nomeCliente}! Seu agendamento no ${nomeSalao} está confirmado: ${servico.nome} com ${profissional.nome}, em ${data} às ${agendamento.horarioInicio}.`;
   const lembrete = `Olá, ${agendamento.nomeCliente}! Lembramos do seu agendamento no ${nomeSalao}: ${servico.nome} com ${profissional.nome}, em ${data} às ${agendamento.horarioInicio}.`;
-  const confirmar = `${process.env.PUBLIC_API_URL || `http://localhost:${process.env.PORT || 5000}`}/api/agendamentos/confirmar/${agendamento.tokenConfirmacao}`;
-  const profissionalMensagem = `NOVO AGENDAMENTO no ${nomeSalao}: ${agendamento.nomeCliente} — ${servico.nome} — com ${profissional.nome}, em ${data} às ${agendamento.horarioInicio}. Para confirmar: ${confirmar}`;
+  // Sem link/token de confirmacao: confirmar e acao autenticada do
+  // profissional/admin (painel ou Muse), nunca do cliente anonimo.
   return {
     whatsappCliente: linkWhatsApp(agendamento.telefoneCliente, cliente),
     whatsappConfirmacao: linkWhatsApp(agendamento.telefoneCliente, confirmacao),
-    whatsappLembrete: linkWhatsApp(agendamento.telefoneCliente, lembrete),
-    whatsappProfissional: linkWhatsApp(profissional.telefone, profissionalMensagem),
-    linkConfirmacao: confirmar
+    whatsappLembrete: linkWhatsApp(agendamento.telefoneCliente, lembrete)
   };
 }
 
@@ -111,7 +109,7 @@ function bloqueioAfetaHorario(bloqueio, data, horarioInicio, horarioFim) {
   return horariosSobrepostos(horarioInicio, horarioFim, bloqueio.horarioInicio, bloqueio.horarioFim);
 }
 
-async function horariosDisponiveis(profissional, data, servicoId, config) {
+async function horariosDisponiveis(profissional, data, servicoId, config, agora = new Date()) {
   const vinculo = servicoId ? await servicoDoProfissional(profissional, servicoId) : profissional.servicos[0] && await servicoDoProfissional(profissional, profissional.servicos[0].servicoId);
   if (!vinculo) return [];
   const expediente = horarioDoProfissional(profissional, data, config);
@@ -141,13 +139,17 @@ async function horariosDisponiveis(profissional, data, servicoId, config) {
       bloqueioAfetaHorario(bloqueio, data, horarioInicio, horarioFim)
     );
     if (bloqueado) continue;
+    if (new Date(`${data}T${horarioInicio}:00-03:00`) <= agora) continue;
     const conflita = ocupados.some(item => horariosSobrepostos(inicio, fim, minutos(item.horarioInicio), minutos(item.horarioFim) + intervalo));
     if (!conflita) livres.push({ horarioInicio, horarioFim });
   }
   return livres;
 }
 
-async function validarAgendamento({ profissionalId, servicoId, data, horarioInicio, duracaoMinutos, excluirId }) {
+async function validarAgendamento({ profissionalId, servicoId, data, horarioInicio, duracaoMinutos, excluirId, agora = new Date() }) {
+  const inicioEm = new Date(`${data}T${horarioInicio}:00-03:00`);
+  if (Number.isNaN(inicioEm.getTime())) return { erro: 'Data ou horário inválido.' };
+  if (inicioEm <= agora) return { erro: 'Não é possível agendar em horário no passado.' };
   const profissional = await Profissional.findOne({ _id: profissionalId, ativo: true });
   if (!profissional) return { erro: 'Profissional não encontrado.' };
   const config = await obterConfiguracao();
