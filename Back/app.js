@@ -35,6 +35,7 @@ const vendasRoutes = require('./routes/vendas');
 const fidelidadeRoutes = require('./routes/fidelidade');
 const listaEsperaRoutes = require('./routes/lista-espera');
 const museRoutes = require('./routes/muse');
+const mcpRoutes = require('./routes/mcp');
 const adminMuseChavesRoutes = require('./routes/admin-muse-chaves');
 const adminRelatoriosRoutes = require('./routes/admin-relatorios');
 const configuracaoRoutes = require('./routes/configuracao');
@@ -81,7 +82,7 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'Idempotency-Key'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'Idempotency-Key', 'Mcp-Session-Id', 'MCP-Protocol-Version'],
     optionsSuccessStatus: 200
   })
 );
@@ -105,6 +106,7 @@ app.use('/api/vendas', vendasRoutes);
 app.use('/api/fidelidade', fidelidadeRoutes);
 app.use('/api/lista-espera', listaEsperaRoutes);
 app.use('/api/muse/v1', museRoutes);
+app.use('/api/mcp', mcpRoutes);
 app.use('/api/admin/muse-chaves', adminMuseChavesRoutes);
 app.use('/api/admin', adminRelatoriosRoutes);
 app.use('/api/configuracao', configuracaoRoutes);

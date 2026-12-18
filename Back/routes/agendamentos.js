@@ -29,8 +29,10 @@ const { gerarSugestoesHorarioLiberado } = require('../services/sugestoesListaEsp
 const { criarRateLimit } = require('../middlewares/rateLimit');
 const {
   registrarEventosNovoAgendamento,
-  registrarEventoCancelamento
+  registrarEventoCancelamento,
+  registrarEventoRemarcacao
 } = require('../services/eventosAgenda');
+const { emitirTokenCliente, verificarTokenCliente } = require('../services/tokenCliente');
 const { registrarAuditoria } = require('../services/auditoria');
 
 const limiteAgendamentoPublico = criarRateLimit({
@@ -215,6 +217,9 @@ router.post('/', limiteAgendamentoPublico, autenticarOpcional, asyncHandler(asyn
   res.status(201).json({
     ...dadosAgendamento,
     ...(usarSinalPix ? { chavePix: profissional.chavePix } : {}),
+    // Identidade leve do conector Muse: token do cliente para consultar,
+    // remarcar e cancelar os próprios horários. Não confirma agendamento.
+    tokenCliente: emitirTokenCliente(agendamento),
     politicaAntiFalta: politicaPublica(politica),
     whatsappCliente
   });
@@ -228,13 +233,167 @@ router.get('/confirmar/:token', (req, res) => {
   });
 });
 
-// Cancelamento pelo próprio cliente (telefone confere com o do agendamento),
-// respeitando a antecedência mínima da política anti-falta.
+function serializarAgendamentoCliente(agendamento) {
+  const profissional = agendamento.profissionalId?.nome ? agendamento.profissionalId : null;
+  const servico = agendamento.servicoId?.nome ? agendamento.servicoId : null;
+  return {
+    _id: agendamento._id,
+    profissionalId: profissional?._id || agendamento.profissionalId,
+    profissional: profissional ? { _id: profissional._id, nome: profissional.nome } : null,
+    servicoId: servico?._id || agendamento.servicoId,
+    servico: servico
+      ? { _id: servico._id, nome: servico.nome, duracaoMinutos: servico.duracaoMinutos }
+      : null,
+    data: formatarDataSegura(agendamento.data),
+    horarioInicio: agendamento.horarioInicio,
+    horarioFim: agendamento.horarioFim,
+    nomeCliente: agendamento.nomeCliente,
+    status: agendamento.status
+  };
+}
+
+// Meus agendamentos do cliente final (conector Muse): exige tokenCliente
+// assinado emitido no agendamento; telefone sozinho NÃO lista nada.
+router.post('/meus', limiteAgendamentoPublico, asyncHandler(async (req, res) => {
+  const dadosToken = verificarTokenCliente(req.body?.tokenCliente);
+  if (!dadosToken || !dadosToken.telefoneNormalizado) {
+    return respostaErro(res, 401, 'Token do cliente inválido ou expirado. Agende um horário para receber um novo token.');
+  }
+  const hoje = formatarDataSegura(new Date());
+  const agendamentos = await Appointment.find({
+    telefoneNormalizado: dadosToken.telefoneNormalizado,
+    status: { $in: ['agendado', 'confirmado', 'pendente'] },
+    data: { $gte: new Date(`${hoje}T00:00:00-03:00`) }
+  }).populate('servicoId', 'nome duracaoMinutos')
+    .populate('profissionalId', 'nome')
+    .sort({ data: 1, horarioInicio: 1 });
+  const config = await obterConfiguracao();
+  const politica = normalizarPolitica(config.politicaAntiFalta);
+  res.json({
+    agendamentos: agendamentos.map(serializarAgendamentoCliente),
+    politicaAntiFalta: politicaPublica(politica)
+  });
+}));
+
+// Remarcação pelo próprio cliente com tokenCliente, respeitando a
+// antecedência mínima da política anti-falta sobre o horário original
+// e a disponibilidade do novo horário (mesma regra do painel/Muse).
+router.post('/:id/remarcar-cliente', limiteAgendamentoPublico, asyncHandler(async (req, res) => {
+  const id = sanitizarObjectId(req.params.id);
+  if (!id) return respostaErro(res, 400, 'ID inválido.');
+  const dadosToken = verificarTokenCliente(req.body?.tokenCliente);
+  if (!dadosToken) return respostaErro(res, 401, 'Token do cliente inválido ou expirado.');
+  if (String(dadosToken.agendamentoId) !== String(id)) {
+    return respostaErro(res, 403, 'Este token não vale para este agendamento.');
+  }
+  const data = String(req.body?.data || '').trim();
+  const horarioInicio = String(req.body?.horarioInicio || req.body?.horario || '').trim();
+  if (!dataValida(data)) return respostaErro(res, 400, 'Data inválida.');
+  if (!horarioValido(horarioInicio)) return respostaErro(res, 400, 'Horário inválido.');
+  const agendamento = await Appointment.findOne({
+    _id: id,
+    telefoneNormalizado: dadosToken.telefoneNormalizado
+  });
+  if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado.');
+  if (['cancelado', 'finalizado', 'concluido', 'em_atendimento', 'nao_compareceu'].includes(agendamento.status)) {
+    return respostaErro(res, 409, 'Este agendamento não pode mais ser remarcado.');
+  }
+  const config = await obterConfiguracao();
+  const politica = normalizarPolitica(config.politicaAntiFalta);
+  const inicioOriginal = agendamento.inicioEm
+    || new Date(`${formatarDataSegura(agendamento.data)}T${agendamento.horarioInicio}:00-03:00`);
+  const avaliacaoPrazo = avaliarCancelamentoCliente({ politica, inicioEm: inicioOriginal });
+  if (!avaliacaoPrazo.permitido) {
+    return res.status(409).json({
+      erro: avaliacaoPrazo.motivo === 'fora_do_prazo'
+        ? `Remarcação online só até ${politica.antecedenciaCancelamentoHoras}h antes do horário. Fale com o salão.`
+        : 'Este horário já começou ou passou. Fale com o salão.',
+      politicaAntiFalta: politicaPublica(politica)
+    });
+  }
+  const profissionalId = agendamento.profissionalId?._id || agendamento.profissionalId;
+  const servicoId = agendamento.servicoId?._id || agendamento.servicoId;
+  const profissional = await Profissional.findOne({ _id: profissionalId, ativo: true });
+  if (!profissional) return respostaErro(res, 404, 'Profissional não encontrado.');
+  const vinculo = await servicoDoProfissional(profissional, servicoId);
+  const duracao = vinculo?.vinculo.duracaoMinutos
+    || (minutos(agendamento.horarioFim) - minutos(agendamento.horarioInicio));
+  // Sem Pix nesta etapa do conector: se o novo horário exigir sinal e o
+  // agendamento não tiver sinal recebido, não remarca por aqui.
+  const faltas = await faltasAnterioresDoTelefone(dadosToken.telefoneNormalizado);
+  const avaliacaoSinal = avaliarSinal({ politica, data, horarioInicio, faltasAnteriores: faltas });
+  const sinalJaRecebido = agendamento.pagamento?.tipo === 'sinal_pix'
+    && agendamento.pagamento?.statusSinal === 'recebido';
+  if (avaliacaoSinal.obrigatorio && !sinalJaRecebido) {
+    return res.status(409).json({
+      erro: 'Para o novo horário é necessário o sinal Pix. Fale com o salão para remarcar. '
+        + politica.textoReembolso,
+      politicaAntiFalta: politicaPublica(politica)
+    });
+  }
+  const validacao = await validarAgendamento({
+    profissionalId, servicoId, data, horarioInicio,
+    duracaoMinutos: duracao, excluirId: agendamento._id
+  });
+  if (validacao.erro) {
+    const status = /reservado/i.test(validacao.erro) ? 409 : 400;
+    return respostaErro(res, status, validacao.erro);
+  }
+  const antes = { data: formatarDataSegura(agendamento.data), horarioInicio: agendamento.horarioInicio };
+  agendamento.data = dataBanco(data);
+  agendamento.horarioInicio = horarioInicio;
+  agendamento.horarioFim = horario(minutos(horarioInicio) + duracao);
+  agendamento.inicioEm = new Date(`${data}T${horarioInicio}:00-03:00`);
+  agendamento.lembreteEm = new Date(agendamento.inicioEm.getTime() - 15 * 60 * 1000);
+  agendamento.lembreteStatus = 'pendente';
+  agendamento.lembreteTentativas = 0;
+  agendamento.lembreteEnviadoEm = null;
+  try {
+    await agendamento.save();
+  } catch (error) {
+    if (error.code === 11000) return respostaErro(res, 409, 'Horário já reservado.');
+    throw error;
+  }
+  await registrarEventoRemarcacao(agendamento, { servico: vinculo?.servico });
+  if (antes.data !== data || antes.horarioInicio !== horarioInicio) {
+    await gerarSugestoesHorarioLiberado(agendamento, {
+      motivo: 'remarcacao',
+      dataLiberada: antes.data,
+      horarioInicioLiberado: antes.horarioInicio
+    });
+  }
+  await registrarAuditoria({
+    origem: 'publico', acao: 'agendamento_remarcado_cliente',
+    profissionalId, agendamentoId: agendamento._id,
+    detalhes: { antes, depois: { data, horarioInicio } },
+    ip: req.ip || ''
+  });
+  res.json({
+    mensagem: 'Agendamento remarcado.',
+    agendamento: serializarAgendamentoCliente(agendamento),
+    tokenCliente: emitirTokenCliente(agendamento),
+    politicaAntiFalta: politicaPublica(politica)
+  });
+}));
+
+// Cancelamento pelo próprio cliente: tokenCliente do conector OU telefone
+// conferindo com o do agendamento (fluxo público existente), respeitando
+// a antecedência mínima da política anti-falta.
 router.post('/:id/cancelar-cliente', limiteAgendamentoPublico, asyncHandler(async (req, res) => {
   const id = sanitizarObjectId(req.params.id);
   if (!id) return respostaErro(res, 400, 'ID inválido.');
-  const telefoneNormalizado = normalizarTelefoneBrasileiro(
-    String(req.body?.telefoneCliente || req.body?.telefone || ''));
+  let telefoneNormalizado;
+  if (req.body?.tokenCliente) {
+    const dadosToken = verificarTokenCliente(req.body.tokenCliente);
+    if (!dadosToken) return respostaErro(res, 401, 'Token do cliente inválido ou expirado.');
+    if (String(dadosToken.agendamentoId) !== String(id)) {
+      return respostaErro(res, 403, 'Este token não vale para este agendamento.');
+    }
+    telefoneNormalizado = dadosToken.telefoneNormalizado;
+  } else {
+    telefoneNormalizado = normalizarTelefoneBrasileiro(
+      String(req.body?.telefoneCliente || req.body?.telefone || ''));
+  }
   if (!telefoneNormalizado) return respostaErro(res, 400, 'Telefone inválido.');
   const agendamento = await Appointment.findOne({ _id: id, telefoneNormalizado });
   if (!agendamento) return respostaErro(res, 404, 'Agendamento não encontrado para este telefone.');

@@ -4,6 +4,10 @@ Cada profissional tem o Muse no próprio celular. Esse Muse acessa **só a agend
 dele** por uma chave individual, escopada e revogável. Nada de compartilhar
 senha do painel nem token de admin.
 
+> Conector MCP das duas pontas (cliente final agendando pela Muse dele +
+> profissional gerenciando pela Muse dele): ver
+> [`docs/conector-muse-navalhado.md`](conector-muse-navalhado.md).
+
 ## Como o admin gera e revoga chaves
 
 Pré-requisito: login de admin no painel (JWT). A chave completa aparece **uma
