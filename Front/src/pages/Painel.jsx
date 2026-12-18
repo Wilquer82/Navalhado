@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AbaProdutos, AbaVendas } from './ProdutosVendas';
 import { AbaGestao, ModalComanda } from './Gestao';
+import { SecaoChavesMuse } from './ChavesMuse';
 import CampoData from '../components/CampoData';
 
 const API = import.meta.env.VITE_API || 'https://navalhadoback-v81k.onrender.com/api';
@@ -578,6 +579,19 @@ export default function Painel() {
     } catch (err) { alert(err.message); }
   };
 
+  const [desativandoProf, setDesativandoProf] = useState('');
+  const desativarProfissional = async p => {
+    if (!confirm(`Desativar ${p.nome}? Ele sai da lista de agendamento do cliente, sem apagar agendamentos, serviços nem histórico.`)) return;
+    setDesativandoProf(p._id);
+    try {
+      await apiFetch(`${API}/profissionais/${p._id}`, { method: 'DELETE' });
+      setMsg(`${p.nome} desativado.`);
+      const d = await apiFetch(`${API}/profissionais`);
+      setProfissionais(Array.isArray(d) ? d : []);
+    } catch (err) { alert(err.message); }
+    finally { setDesativandoProf(''); }
+  };
+
   return (
     <main className="admin-panel">
       <div className="admin-header">
@@ -1096,6 +1110,13 @@ export default function Painel() {
             </form>
           )}
 
+          {isAdmin && (
+            <SecaoChavesMuse
+              apiFetch={apiFetch} API={API}
+              profissionais={profissionais} setMsg={setMsg}
+            />
+          )}
+
           {profissionais.map(p => (
             <div key={p._id} className="team-professional-card">
               <AvatarProfissional nome={p.nome} foto={p.foto} />
@@ -1103,6 +1124,9 @@ export default function Painel() {
                 <strong>{p.nome}</strong>
                 <span>{p.especialidade || p.descricao || 'Especialidade não informada'}</span>
                 {p.bio && <p>{p.bio}</p>}
+                {p.ativo === false && (
+                  <small style={{ color: '#c62828', fontWeight: 700 }}>Desativado</small>
+                )}
                 {isAdmin && (
                   <small>
                     {p.temAcesso
@@ -1125,6 +1149,15 @@ export default function Painel() {
                 }}>Editar</button>
                 {isAdmin && p.temAcesso && (
                   <button className="cancel-btn" onClick={() => removerAcesso(p)}>Remover login</button>
+                )}
+                {isAdmin && p.ativo !== false && (
+                  <button
+                    className="cancel-btn"
+                    disabled={desativandoProf === p._id}
+                    onClick={() => desativarProfissional(p)}
+                  >
+                    {desativandoProf === p._id ? 'Desativando...' : 'Desativar'}
+                  </button>
                 )}
               </div>
             </div>
