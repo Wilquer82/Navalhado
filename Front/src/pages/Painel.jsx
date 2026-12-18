@@ -580,8 +580,9 @@ export default function Painel() {
   };
 
   const [desativandoProf, setDesativandoProf] = useState('');
+  const [confirmandoDesativar, setConfirmandoDesativar] = useState('');
   const desativarProfissional = async p => {
-    if (!confirm(`Desativar ${p.nome}? Ele sai da lista de agendamento do cliente, sem apagar agendamentos, serviços nem histórico.`)) return;
+    setConfirmandoDesativar('');
     setDesativandoProf(p._id);
     try {
       await apiFetch(`${API}/profissionais/${p._id}`, { method: 'DELETE' });
@@ -1150,16 +1151,46 @@ export default function Painel() {
                 {isAdmin && p.temAcesso && (
                   <button className="cancel-btn" onClick={() => removerAcesso(p)}>Remover login</button>
                 )}
-                {isAdmin && p.ativo !== false && (
+                {isAdmin && p.ativo !== false && confirmandoDesativar !== p._id && (
                   <button
                     className="cancel-btn"
                     disabled={desativandoProf === p._id}
-                    onClick={() => desativarProfissional(p)}
+                    onClick={() => setConfirmandoDesativar(p._id)}
                   >
                     {desativandoProf === p._id ? 'Desativando...' : 'Desativar'}
                   </button>
                 )}
               </div>
+              {isAdmin && p.ativo !== false && confirmandoDesativar === p._id && (
+                <div
+                  role="alert"
+                  style={{
+                    width: '100%', background: '#fff3e0', border: '1px solid #e65100',
+                    borderRadius: 10, padding: 12, marginTop: 8
+                  }}
+                >
+                  <p style={{ fontSize: 13, color: '#4e342e', margin: '0 0 8px' }}>
+                    Desativar {p.nome}? Ele sai da lista de agendamento do cliente,
+                    sem apagar agendamentos, serviços nem histórico.
+                  </p>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      className="cancel-btn"
+                      disabled={desativandoProf === p._id}
+                      onClick={() => desativarProfissional(p)}
+                    >
+                      {desativandoProf === p._id ? 'Desativando...' : 'Confirmar desativação'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={desativandoProf === p._id}
+                      onClick={() => setConfirmandoDesativar('')}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ))}
         </div>

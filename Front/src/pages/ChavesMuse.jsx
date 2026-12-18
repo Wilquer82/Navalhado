@@ -23,6 +23,8 @@ export function SecaoChavesMuse({ apiFetch, API, profissionais, setMsg }) {
   const [chaveNova, setChaveNova] = useState('');
   const [gerando, setGerando] = useState(false);
   const [erro, setErro] = useState('');
+  const [confirmandoRevogar, setConfirmandoRevogar] = useState('');
+  const [revogando, setRevogando] = useState('');
 
   const carregarChaves = async id => {
     if (!id) { setChaves([]); return; }
@@ -79,13 +81,16 @@ export function SecaoChavesMuse({ apiFetch, API, profissionais, setMsg }) {
   };
 
   const revogarChave = async chave => {
-    if (!confirm(`Revogar a chave "${chave.nome}" (${chave.prefixo}…)? O acesso da Muse com essa chave para na hora.`)) return;
+    setConfirmandoRevogar('');
+    setRevogando(chave._id);
     try {
       await apiFetch(`${API}/admin/muse-chaves/${chave._id}`, { method: 'DELETE' });
       setMsg('Chave Muse revogada.');
       await carregarChaves(profissionalId);
     } catch (err) {
       setErro(err.message || 'Não foi possível revogar a chave Muse.');
+    } finally {
+      setRevogando('');
     }
   };
 
@@ -100,7 +105,7 @@ export function SecaoChavesMuse({ apiFetch, API, profissionais, setMsg }) {
       <form onSubmit={gerarChave}>
         <select
           value={profissionalId}
-          onChange={e => { setProfissionalId(e.target.value); setChaveNova(''); }}
+          onChange={e => { setProfissionalId(e.target.value); setChaveNova(''); setConfirmandoRevogar(''); }}
           required
           style={campo}
           aria-label="Profissional da chave Muse"
@@ -188,14 +193,45 @@ export function SecaoChavesMuse({ apiFetch, API, profissionais, setMsg }) {
                   {' '}· Validade até {formatarData(chave.expiraEm)}
                   {revogada && ` · Revogada em ${formatarData(chave.revogadaEm)}`}
                 </div>
-                {!revogada && (
+                {!revogada && confirmandoRevogar !== chave._id && (
                   <button
                     type="button" className="cancel-btn"
                     style={{ marginTop: 8 }}
-                    onClick={() => revogarChave(chave)}
+                    disabled={revogando === chave._id}
+                    onClick={() => setConfirmandoRevogar(chave._id)}
                   >
-                    Revogar chave
+                    {revogando === chave._id ? 'Revogando...' : 'Revogar chave'}
                   </button>
+                )}
+                {!revogada && confirmandoRevogar === chave._id && (
+                  <div
+                    role="alert"
+                    style={{
+                      background: '#fff3e0', border: '1px solid #e65100',
+                      borderRadius: 10, padding: 12, marginTop: 8
+                    }}
+                  >
+                    <p style={{ fontSize: 13, color: '#4e342e', margin: '0 0 8px' }}>
+                      Revogar a chave "{chave.nome}" ({chave.prefixo}…)?
+                      O acesso da Muse com essa chave para na hora.
+                    </p>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button" className="cancel-btn"
+                        disabled={revogando === chave._id}
+                        onClick={() => revogarChave(chave)}
+                      >
+                        {revogando === chave._id ? 'Revogando...' : 'Confirmar revogação'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={revogando === chave._id}
+                        onClick={() => setConfirmandoRevogar('')}
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             );
