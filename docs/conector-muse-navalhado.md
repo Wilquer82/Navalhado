@@ -126,6 +126,54 @@ curl -X POST https://navalhadoback.onrender.com/api/mcp \
   direto no cofre da Muse de cada um. Nenhuma chave real foi gerada
   para implementar/testar o conector.
 
+## Kit de teste com o cliente (dez/2026) e virada para janeiro/2027
+
+Instalação antecipada em dezembro para testar com o cliente; uso oficial
+em janeiro/2027. Profissionais reais: Denis, Paulo Vitor e Victor Gabriel.
+
+### Modo demonstração (só dezembro)
+
+- `NAVALHADO_MODO_DEMONSTRACAO=true` no ambiente da API (ligado no
+  `render.yaml` para a demonstração) suspende a troca obrigatória de
+  senha **só do admin de teste**, para demonstrar com a senha genérica.
+  Profissional continua obrigado a trocar no primeiro acesso. Opcional:
+  `NAVALHADO_DEMO_ADMIN_EMAIL` escopa a liberação a um único admin.
+- Desligar a flag invalida na hora os tokens de demonstração já emitidos.
+- **Antes de qualquer dado real do cliente / uso oficial em janeiro:**
+  remover `NAVALHADO_MODO_DEMONSTRACAO` do Render e do `render.yaml`,
+  trocar a senha do admin e confirmar que o login volta a exigir troca
+  quando a senha é temporária/fraca.
+
+### Roteiro curto de teste (dados marcados como TESTE, limpar ao fim)
+
+Cliente final (pela Muse dele ou curl no MCP):
+1. `listar_profissionais` → só Denis, Paulo Vitor e Victor Gabriel.
+2. `servicos_do_profissional` e `horarios_disponiveis` de um deles.
+3. `agendar` com nome/telefone de teste → guardar o `tokenCliente`.
+4. `meus_agendamentos` com o token → o agendamento aparece.
+5. `remarcar_meu_agendamento` para outro horário livre.
+6. `cancelar_meu_agendamento` → some da lista ativa.
+
+Profissional (chave temporária de teste, revogada ao fim; a definitiva
+só na instalação, no cofre dele):
+1. `profissional_eu` e `profissional_briefing` → só dados dele.
+2. Criar agendamento de teste na própria agenda, confirmar, remarcar e
+   cancelar; conferir `profissional_eventos` e confirmar com
+   `profissional_confirmar_evento`.
+3. Criar bloqueio/folga de teste e remover em seguida.
+4. Isolamento: a chave dele não lista nem altera agenda de outro
+   profissional.
+
+### O que cada profissional precisa providenciar
+
+- Instalar o Muse no celular, com a conta dele (não compartilhar conta).
+- Telefone, horários de trabalho, folgas, serviços, preços e duração
+  reais de cada serviço (os atuais são padrão, a confirmar).
+- Na instalação: receber a chave individual direto no cofre do Muse
+  dele — nunca por chat/WhatsApp — e testar briefing/agenda com ela.
+- Uptime externo apontando para `GET /health` da API, para o aviso de
+  15 minutos não atrasar com a API dormindo no plano free.
+
 ## O que falta para OAuth/submissão à Meta (etapa seguinte)
 
 1. OAuth 2.0 do profissional (com opção somente leitura) no lugar da

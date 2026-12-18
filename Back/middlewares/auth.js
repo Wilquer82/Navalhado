@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { modoDemonstracaoAtivo } = require('../services/modoDemonstracao');
 
 // Sem fallback hardcoded: fora de development, JWT_SECRET é obrigatório.
 // Em development sem env, gera segredo efêmero por processo (sessões caem ao reiniciar).
@@ -43,6 +44,15 @@ const autenticar = (req, res, next) => {
     req.auth = jwt.verify(token, JWT_SECRET);
   } catch {
     return respostaErro(res, 401, 'Token inválido ou expirado.');
+  }
+  // Token de demonstração só vale enquanto a flag estiver ligada no ambiente.
+  if (req.auth.demo && !modoDemonstracaoAtivo()) {
+    return respostaErro(
+      res,
+      403,
+      'Modo demonstração desligado. Faça login novamente e altere sua senha para continuar.',
+      { precisaAlterarSenha: true, modoDemonstracao: false }
+    );
   }
   if (req.auth.precisaAlterarSenha && !rotaLiberadaParaTrocaSenha(req)) {
     return respostaErro(
