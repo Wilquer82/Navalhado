@@ -7,6 +7,7 @@ const { autenticar, asyncHandler, JWT_SECRET } = require('../middlewares/auth');
 const { criarRateLimit } = require('../middlewares/rateLimit');
 const { senhaValida, erroSenhaInvalida, ehSenhaLegada, gerarHashSenha } = require('../services/senhas');
 const { registrarAuditoria } = require('../services/auditoria');
+const { adminDemonstracaoPermitido, AVISO_MODO_DEMONSTRACAO } = require('../services/modoDemonstracao');
 
 const router = express.Router();
 
@@ -39,12 +40,22 @@ router.post('/login', limiteLogin, asyncHandler(async (req, res) => {
   });
   const hashAdmin = admin?.senhaHash || admin?.senha;
   if (admin && hashAdmin && await bcrypt.compare(senha, hashAdmin)) {
-    const precisaAlterar = Boolean(admin.precisaAlterarSenha) || ehSenhaLegada(senha);
-    const token = emitirToken({ role: 'admin', userId: String(admin._id) }, precisaAlterar);
+    const precisaAlterarOriginal = Boolean(admin.precisaAlterarSenha) || ehSenhaLegada(senha);
+    // Modo demonstração (flag de ambiente, desligada por padrão): só o admin
+    // de teste entra com a senha genérica sem trocar agora. Ver
+    // services/modoDemonstracao.js — desligar antes de dados reais.
+    const demonstracao = precisaAlterarOriginal
+      && adminDemonstracaoPermitido(admin.email || identificador);
+    const precisaAlterar = precisaAlterarOriginal && !demonstracao;
+    const token = emitirToken(
+      { role: 'admin', userId: String(admin._id), ...(demonstracao ? { demo: true } : {}) },
+      precisaAlterar
+    );
     return res.json({
       token,
       role: 'admin',
       precisaAlterarSenha: precisaAlterar,
+      ...(demonstracao ? { modoDemonstracao: true, aviso: AVISO_MODO_DEMONSTRACAO } : {}),
       ...(precisaAlterar ? { mensagem: 'Altere sua senha para continuar.' } : {}),
       profissional: { id: null, nome: 'Administrador' }
     });
@@ -80,6 +91,7 @@ router.get('/eu', autenticar, asyncHandler(async (req, res) => {
     return res.json({
       role: 'admin',
       precisaAlterarSenha: Boolean(req.auth.precisaAlterarSenha),
+      ...(req.auth.demo ? { modoDemonstracao: true, aviso: AVISO_MODO_DEMONSTRACAO } : {}),
       profissional: { id: null, nome: 'Administrador' }
     });
   }

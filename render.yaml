@@ -22,6 +22,11 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      # DEMONSTRAÇÃO (dez/2026): admin de teste entra com a senha genérica sem
+      # troca obrigatória. OBRIGATÓRIO remover/desligar e trocar a senha do
+      # admin antes do uso oficial com dados reais do cliente (jan/2027).
+      - key: NAVALHADO_MODO_DEMONSTRACAO
+        value: "true"
       - key: MUSE_KEY_PEPPER
         sync: false
       - key: PROFISSIONAL_EMAIL

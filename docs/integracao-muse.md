@@ -249,6 +249,7 @@ Muse). O cliente **não** recebe link/token de confirmação, e o antigo
 | `VITE_VAPID_PUBLIC_KEY` (front, build) | Mesma chave pública VAPID |
 | `VITE_API` (front, build) | URL da API com `/api` no fim |
 | `MUSE_KEY_PEPPER` | Opcional; segredo extra no hash das chaves Muse |
+| `NAVALHADO_MODO_DEMONSTRACAO` | Só demonstração (dez/2026): `true` suspende a troca obrigatória de senha só do admin de teste. **Remover e trocar a senha do admin antes de dados reais/janeiro.** Opcional: `NAVALHADO_DEMO_ADMIN_EMAIL` escopa a um admin |
 
 Health check do Render e uptime externo: `GET /health` (também `/api/health`).
 
