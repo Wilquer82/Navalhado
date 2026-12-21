@@ -4,6 +4,7 @@ import Agendar from './pages/Agendar.jsx';
 import Login from './pages/Login.jsx';
 import Painel from './pages/Painel.jsx';
 import Sobre from './pages/Sobre.jsx';
+import { Privacidade, Termos } from './pages/Juridico.jsx';
 
 const limparDadosDeSessao = async () => {
   try {
@@ -49,6 +50,8 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Agendar />} />
         <Route path="/sobre" element={<Sobre />} />
+        <Route path="/privacidade" element={<Privacidade />} />
+        <Route path="/termos" element={<Termos />} />
         <Route path="/login" element={<Login />} />
         <Route
           path="/painel"
