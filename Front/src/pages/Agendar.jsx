@@ -164,6 +164,7 @@ export default function Agendar() {
   const [querLembrete, setQuerLembrete] = useState(true);
   const [usarSinalPix, setUsarSinalPix] = useState(false);
   const [aceiteSinal, setAceiteSinal] = useState(false);
+  const [aceiteJuridico, setAceiteJuridico] = useState(false);
   const [mensagemPix, setMensagemPix] = useState('');
   const [politicaAntiFalta, setPoliticaAntiFalta] = useState(null);
   const [avaliacaoSinal, setAvaliacaoSinal] = useState(null);
@@ -309,6 +310,7 @@ export default function Agendar() {
     setDados({ profissional: p });
     setUsarSinalPix(false);
     setAceiteSinal(false);
+    setAceiteJuridico(false);
     setMensagemPix('');
     setAvaliacaoSinal(null);
     setServicos([]);
@@ -356,6 +358,10 @@ export default function Agendar() {
 
   const confirmar = async e => {
     e.preventDefault();
+    if (!aceiteJuridico) {
+      setErroAgendamento('Para continuar, confirme que leu e aceita os Termos de Uso e a Política de Privacidade.');
+      return;
+    }
     if (usarSinalPix && !aceiteSinal) {
       setErroAgendamento('Confirme o compromisso de pagamento do sinal para continuar.');
       return;
@@ -450,6 +456,7 @@ export default function Agendar() {
     setQuerLembrete(true);
     setUsarSinalPix(false);
     setAceiteSinal(false);
+    setAceiteJuridico(false);
     setMensagemPix('');
     setAvaliacaoSinal(null);
   };
@@ -856,7 +863,24 @@ export default function Agendar() {
             </label>
           </div>
 
-          <button type="submit" className="btn" disabled={carregando}>
+          <div className="form-group" style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+            <input
+              id="aceiteJuridico"
+              type="checkbox"
+              checked={aceiteJuridico}
+              onChange={e => setAceiteJuridico(e.target.checked)}
+              required
+              style={{ marginTop: 4, width: 'auto', flex: '0 0 auto' }}
+            />
+            <label htmlFor="aceiteJuridico" style={{ margin: 0, fontWeight: 400 }}>
+              Li e aceito os{' '}
+              <Link to="/termos" target="_blank" rel="noreferrer">Termos de Uso</Link>
+              {' '}e a{' '}
+              <Link to="/privacidade" target="_blank" rel="noreferrer">Política de Privacidade</Link>.
+            </label>
+          </div>
+
+          <button type="submit" className="btn" disabled={carregando || !aceiteJuridico}>
             {carregando ? 'Agendando...' : '✓ Confirmar agendamento'}
           </button>
           <button type="button" className="btn btn-outline" onClick={() => setStep(3)}>
@@ -866,12 +890,20 @@ export default function Agendar() {
       )}
 
       <div style={{
-        display: 'flex', justifyContent: 'center', gap: 20,
+        display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 12,
         padding: '20px', fontSize: 12
       }}>
         <a href="/sobre" style={{ color: '#999', textDecoration: 'none' }}>
           ℹ️ Sobre o salão
         </a>
+        <span style={{ color: '#ddd' }}>|</span>
+        <Link to="/privacidade" style={{ color: '#999', textDecoration: 'none' }}>
+          Privacidade
+        </Link>
+        <span style={{ color: '#ddd' }}>|</span>
+        <Link to="/termos" style={{ color: '#999', textDecoration: 'none' }}>
+          Termos de Uso
+        </Link>
         <span style={{ color: '#ddd' }}>|</span>
         <Link to="/login" style={{ color: '#999', textDecoration: 'none' }}>
           🔐 Área dos profissionais
